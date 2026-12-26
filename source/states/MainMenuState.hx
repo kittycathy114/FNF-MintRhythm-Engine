@@ -69,6 +69,9 @@ class MainMenuState extends MusicBeatState
 	var camFollow:FlxObject;
 
 	static var showOutdatedWarning:Bool = true;
+	#if CHECK_FOR_UPDATES
+	var _outdatedWarningScheduled:Bool = false;
+	#end
 	var dropFileHandler:Dynamic = null;
 	private var tipText:FlxText;
 	private var destroyed:Bool = false;
@@ -246,18 +249,9 @@ class MainMenuState extends MusicBeatState
 		#end
 
 		#if CHECK_FOR_UPDATES
-		// 更新检查已在标题界面后台启动；结果就绪且为过时版本时，进主界面立即提示（本会话仅一次）
-		if (showOutdatedWarning && CoolUtil.updateIsOutdated && this.subState == null)
-		{
-			showOutdatedWarning = false;
-			// 稍等入场转场结束再弹，避免盖住放大动画；期间已切走则放弃
-			new FlxTimer().start(0.5, function(_) {
-				if (!destroyed && FlxG.state == this && this.subState == null) {
-					persistentUpdate = false;
-					openSubState(new substates.OutdatedSubState(CoolUtil.updateLatestVersion));
-				}
-			});
-		}
+		// 更新检查在标题界面后台异步发起，回包可能晚于进入主界面；下面的 tryShowOutdatedWarning()
+		// 在 create 与每帧 update 里持续等待结果，避免错过弹窗
+		tryShowOutdatedWarning();
 		#end
 
 		FlxG.camera.follow(camFollow, null, 0.15);
@@ -520,8 +514,32 @@ class MainMenuState extends MusicBeatState
 		return true;
 	}
 
+	#if CHECK_FOR_UPDATES
+	/** 后台更新检查回包后再弹窗（异步请求可能晚于进入主界面，且需避开入场转场与已有子状态） */
+	function tryShowOutdatedWarning():Void
+	{
+		if (!showOutdatedWarning || _outdatedWarningScheduled || !CoolUtil.updateIsOutdated) return;
+		if (FlxG.state != this || this.subState != null) return;
+
+		_outdatedWarningScheduled = true;
+		// 稍等入场转场结束再弹，避免盖住放大动画；期间切走或出现子状态则放弃本次调度，下帧重新尝试
+		new FlxTimer().start(0.5, function(_) {
+			_outdatedWarningScheduled = false;
+			if (!destroyed && FlxG.state == this && this.subState == null && CoolUtil.updateIsOutdated) {
+				showOutdatedWarning = false;
+				persistentUpdate = false;
+				openSubState(new substates.OutdatedSubState(CoolUtil.updateLatestVersion));
+			}
+		});
+	}
+	#end
+
 	override function update(elapsed:Float)
 	{
+		#if CHECK_FOR_UPDATES
+		tryShowOutdatedWarning();
+		#end
+
 		if (FlxG.sound.music != null)
 			Conductor.songPosition = FlxG.sound.music.time;
 
