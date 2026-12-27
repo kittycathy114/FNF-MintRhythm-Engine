@@ -604,6 +604,8 @@ class PlayState extends MusicBeatState
 	var judgeVisualFrame:Int = -1;          // 上次生成判定视觉的帧号
 	var splashLaneFrames:Map<Int, Int> = new Map(); // 每条轨道上次生成 NoteSplash 的帧号（互不影响）
 	var comboSpritePool:Array<FlxSprite> = [];        // combo 精灵对象池（无上限复用，消除每帧 new；同屏数量由帧率×淡出时长自然有界）
+	var judgePendingPopupVisual:Void -> Void = null; // 性能模式下延迟到帧末生成的本帧判定弹窗
+	var judgePopupCombo:Int = 0;                     // 本帧合并弹窗应显示的 Combo（多押时取递增后的最新值）
 
 	/** 本帧是否允许生成判定视觉（每帧最多一次，且只在性能模式开启时限流） */
 	inline function judgeCanEmit():Bool
@@ -5566,7 +5568,11 @@ tempScore += '${lblScore}: ${songScore}';
 		// 每个 sprite 在其淡出 tween 完成时经 killComboSprite 归还对象池，
 		// 因每帧最多生成一组、且对象复用，稳态下不再 new，内存稳定。
 		if (ClientPrefs.data.judgePopupPerf)
+		{
 			judgeFrameId++;
+			judgePendingPopupVisual = null;
+			judgePopupCombo = 0;
+		}
 
 		// Kathy exRating 角度：每帧按时间归一化向 0 lerp，速度由本拍随机到的 exratBeatDecayK 决定。
 		// 公式 exp(-K·dt·playbackRate/beatSec)：一拍后剩 e^-K（即重掷时随机的 remain），
@@ -6728,11 +6734,14 @@ ensureNoteLodBuffer(lodCols, lodStride);
 
 		setOnScripts('botPlay', cpuControlled);
 		callOnScripts('onUpdatePost', [elapsed]);
+		flushJudgePopupVisual();
 	}
 
 	// ============ A1: onDraw / onDrawPost 回调 ============
 	override function draw():Void
 	{
+		// 兜底：若 update 因死亡/暂停等分支提前返回，仍在渲染前刷新本帧合并弹窗。
+		flushJudgePopupVisual();
 		callOnScripts('onDraw');
 		super.draw();
 		callOnScripts('onDrawPost');
@@ -7889,10 +7898,18 @@ ensureNoteLodBuffer(lodCols, lodStride);
 		// 记账（combo/分数/判定/回放/rating.hits 统计）不受影响，每次命中照常执行。
 		// 只有纯视觉部分（评级计数器动画、msTimeTxt、NoteSplash、combo 弹窗）在性能模式下每帧最多一次。
 		var frameEmit:Bool = judgeCanEmit();
-		if (frameEmit && ClientPrefs.data.judgePopupPerf)
+		if (ClientPrefs.data.judgePopupPerf)
 		{
-			judgeVisualFrame = judgeFrameId;
-			judgeFrameJustBroke = comboJustBroke; // 本帧要显示的断连标记快照
+			if (frameEmit)
+			{
+				judgeVisualFrame = judgeFrameId;
+				judgeFrameJustBroke = comboJustBroke; // 本帧要显示的断连标记快照
+				judgePopupCombo = combo;
+			}
+			// 同一帧后续命中只更新最终显示值。帧内断连把 combo 清零时不回退，
+			// 保持与旧实现“在 popUpScore 后才执行 combo=0”相同的断连前数字。
+			else if (combo >= judgePopupCombo)
+				judgePopupCombo = combo;
 		}
 		// comboJustBroke 是记账状态，必须每次命中都消费，不能被视觉门控跳过
 		comboJustBroke = false;
@@ -8190,6 +8207,8 @@ ensureNoteLodBuffer(lodCols, lodStride);
 
 		if (ClientPrefs.data.popUpRating && frameEmit)
 		{
+			var buildJudgePopupVisual:Void -> Void = function()
+			{
 			// 跳动风格只在此处求值一次，避免在下方多个分支里重复做字符串比较（热路径，一首歌可达数千次命中）
 			var isKathyStyle:Bool = isKathyFallStyle();
 			var isCamellia:Bool = isCamelliaFallStyle();
@@ -8236,7 +8255,9 @@ ensureNoteLodBuffer(lodCols, lodStride);
 			// combo 数字纹理显示模式：Psych / Default / OG Funkin
 		var showThisCombo:Bool = showCombo;
 		var showThisComboNum:Bool = showComboNum;
-		var separatedScore:String = Std.string(combo).lpad('0', 3); // 默认(Psych)：补0到3位
+		// 性能模式下弹窗延迟到帧末，使用本帧合并后的最终 Combo；关闭时保持读取当前 combo。
+		var displayCombo:Int = ClientPrefs.data.judgePopupPerf ? judgePopupCombo : combo;
+		var separatedScore:String = Std.string(displayCombo).lpad('0', 3); // 默认(Psych)：补0到3位
 		switch (ClientPrefs.data.comboNumDisplay)
 		{
 			case 'OG Funkin':
@@ -8245,9 +8266,9 @@ ensureNoteLodBuffer(lodCols, lodStride);
 					separatedScore = '000'; // 断连后首次命中强制显示 000
 					showThisComboNum = true;
 				}
-				else if (combo >= 10)
+				else if (displayCombo >= 10)
 				{
-					separatedScore = Std.string(combo).lpad('0', 3);
+					separatedScore = Std.string(displayCombo).lpad('0', 3);
 					showThisComboNum = true;
 				}
 				else
@@ -8257,9 +8278,9 @@ ensureNoteLodBuffer(lodCols, lodStride);
 					showThisComboNum = false;
 				}
 			case 'Default':
-				separatedScore = Std.string(combo); // 类似Psych但不补0
+				separatedScore = Std.string(displayCombo); // 类似Psych但不补0
 			default: // 'Psych'
-				separatedScore = Std.string(combo).lpad('0', 3);
+				separatedScore = Std.string(displayCombo).lpad('0', 3);
 		}
 
 		var comboSpr:FlxSprite = recycleComboSprite();
@@ -8606,7 +8627,21 @@ ensureNoteLodBuffer(lodCols, lodStride);
 				},
 				startDelay: comboFadeDelay
 			});
+			};
+
+			if (ClientPrefs.data.judgePopupPerf)
+				judgePendingPopupVisual = buildJudgePopupVisual;
+			else
+				buildJudgePopupVisual();
 		}
+	}
+
+	function flushJudgePopupVisual():Void
+	{
+		var callback:Void -> Void = judgePendingPopupVisual;
+		judgePendingPopupVisual = null;
+		if (callback != null)
+			callback();
 	}
 
 	function updateRatingCounters() {
