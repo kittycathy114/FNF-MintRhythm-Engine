@@ -703,6 +703,28 @@ class PlayState extends MusicBeatState
 	var timeTxt:FlxText;
 	var scoreTxtTween:FlxTween;
 
+	// 计分 HUD 帧合并：记账和脚本变量仍立即更新，仅文本/弹跳在无兼容脚本时合并到帧末。
+	var scoreHudTextDirty:Bool = false;
+	var scoreHudBopDirty:Bool = false;
+	var scoreHudProbeFrame:Int = -1;
+	var scoreHudHasScriptListeners:Bool = false;
+
+	// scoreTxt 本地化缓存；ScoreLanguage.reload 后通过版本号失效。
+	var scoreTextCacheVersion:Int = -1;
+	var scoreLblScore:String = '';
+	var scoreLblNPS:String = '';
+	var scoreLblMiss:String = '';
+	var scoreLblMisses:String = '';
+	var scoreLblAcc:String = '';
+	var scoreLblComboBreaks:String = '';
+	var scoreLblAverage:String = '';
+	var scoreLblAccuracy:String = '';
+	var scoreLblRating:String = '';
+	var scoreFCCacheToken:String = null;
+	var scoreFCCacheText:String = '';
+	var scoreRatingCacheToken:String = null;
+	var scoreRatingCacheText:String = '';
+
 	public static var campaignScore:Int = 0;
 	public static var campaignMisses:Int = 0;
 	public static var seenCutscene:Bool = false;
@@ -2881,29 +2903,154 @@ isReplaying = false;
 		if (ret == LuaUtils.Function_Stop)
 			return;
 
-		updateScoreText();
-		if (!miss/* && !cpuControlled*/ && scoreBop)
-			doScoreBop();
+		// 有计分/命中脚本时保持 Psych 原时序：onUpdateScore 前 scoreTxt 与弹跳已更新。
+		// 无兼容敏感脚本且开启判定性能模式时，同一帧多押只在帧末重建一次文本/弹跳。
+		if (scoreHudCanDefer())
+		{
+			scoreHudTextDirty = true;
+			if (!miss/* && !cpuControlled*/ && scoreBop)
+				scoreHudBopDirty = true;
+		}
+		else
+		{
+			scoreHudTextDirty = false;
+			scoreHudBopDirty = false;
+			updateScoreText();
+			if (!miss/* && !cpuControlled*/ && scoreBop)
+				doScoreBop();
+		}
 
 		callOnScripts('onUpdateScore', [miss]);
 	}
 
+	// 脚本可能在 onUpdateScore / goodNoteHit / noteMiss 中读取 scoreTxt 或操作弹跳。
+	// 探测到这些事件时关闭文本延迟合并，优先保证 Psych 模组行为。
+	private function scoreHudCanDefer():Bool
+	{
+		if (!ClientPrefs.data.judgePopupPerf || judgeFrameId < 0)
+			return false;
+
+		if (scoreHudProbeFrame == judgeFrameId)
+			return !scoreHudHasScriptListeners;
+
+		scoreHudProbeFrame = judgeFrameId;
+		scoreHudHasScriptListeners = false;
+
+		#if LUA_ALLOWED
+		if (!scoreHudHasScriptListeners)
+		{
+			for (script in luaArray)
+			{
+				if (script == null || script.closed) continue;
+				if (script.probeFunc('preUpdateScore') || script.probeFunc('onUpdateScore')
+					|| script.probeFunc('goodNoteHit') || script.probeFunc('opponentNoteHit')
+					|| script.probeFunc('noteMiss') || script.probeFunc('noteMissPress'))
+				{
+					scoreHudHasScriptListeners = true;
+					break;
+				}
+			}
+		}
+
+		if (!scoreHudHasScriptListeners && leatherLuaArray != null)
+		{
+			for (script in leatherLuaArray)
+			{
+				if (script == null || script.closed) continue;
+				if (script.exists('preUpdateScore') || script.exists('onUpdateScore')
+					|| script.exists('goodNoteHit') || script.exists('opponentNoteHit')
+					|| script.exists('noteMiss') || script.exists('noteMissPress'))
+				{
+					scoreHudHasScriptListeners = true;
+					break;
+				}
+			}
+		}
+		#end
+
+		#if HSCRIPT_ALLOWED
+		if (!scoreHudHasScriptListeners)
+		{
+			for (script in hscriptArray)
+			{
+				if (script == null) continue;
+				if (script.exists('preUpdateScore') || script.exists('onUpdateScore')
+					|| script.exists('goodNoteHit') || script.exists('opponentNoteHit')
+					|| script.exists('noteMiss') || script.exists('noteMissPress'))
+				{
+					scoreHudHasScriptListeners = true;
+					break;
+				}
+			}
+		}
+		#end
+
+		return !scoreHudHasScriptListeners;
+	}
+
+	function flushScoreHudVisual():Void
+	{
+		if (!scoreHudTextDirty && !scoreHudBopDirty)
+			return;
+
+		scoreHudTextDirty = false;
+		var shouldBop:Bool = scoreHudBopDirty;
+		scoreHudBopDirty = false;
+
+		// 极端切歌/销毁顺序下 scoreTxt 可能已经不存在；丢弃待刷新状态，避免访问空对象。
+		if (scoreTxt == null)
+			return;
+
+		updateScoreText();
+		if (shouldBop)
+			doScoreBop();
+	}
+
 	public dynamic function updateScoreText()
 	{
-		var lblScore:String = ScoreLanguage.get('score_label_score');
-		var lblNPS:String = ScoreLanguage.get('score_label_nps');
-		var lblMiss:String = ScoreLanguage.get('score_label_miss');
-		var lblMisses:String = ScoreLanguage.get('score_label_misses');
-		var lblAcc:String = ScoreLanguage.get('score_label_acc');
-		var lblComboBreaks:String = ScoreLanguage.get('score_label_combobreaks');
-		var lblAverage:String = ScoreLanguage.get('score_label_average');
-		var lblAccuracy:String = ScoreLanguage.get('score_label_accuracy');
-	var lblRating:String = ScoreLanguage.get('score_label_rating');
+		// 外部显式调用本函数时立即输出；帧末合并刷新进入这里时 dirty 已由 flush 清掉。
+		scoreHudTextDirty = false;
 
-	// 预计算本地化的 ratingFC 文本（缺失时 ScoreLanguage 会回退到原始 token，保证兼容）
-	var ratingFCText:String = ScoreLanguage.getRatingFC(ratingFC);
-	// 评分名（ratingStuff）的展示用本地化文本；ratingName 本体仍保持英文 token，不影响判定/脚本
-	var ratingNameDisp:String = ScoreLanguage.getRatingName(ratingName);
+		if (scoreTextCacheVersion != ScoreLanguage.loadVersion)
+		{
+			scoreTextCacheVersion = ScoreLanguage.loadVersion;
+			scoreLblScore = ScoreLanguage.get('score_label_score');
+			scoreLblNPS = ScoreLanguage.get('score_label_nps');
+			scoreLblMiss = ScoreLanguage.get('score_label_miss');
+			scoreLblMisses = ScoreLanguage.get('score_label_misses');
+			scoreLblAcc = ScoreLanguage.get('score_label_acc');
+			scoreLblComboBreaks = ScoreLanguage.get('score_label_combobreaks');
+			scoreLblAverage = ScoreLanguage.get('score_label_average');
+			scoreLblAccuracy = ScoreLanguage.get('score_label_accuracy');
+			scoreLblRating = ScoreLanguage.get('score_label_rating');
+			scoreFCCacheToken = null;
+			scoreRatingCacheToken = null;
+		}
+
+		var lblScore:String = scoreLblScore;
+		var lblNPS:String = scoreLblNPS;
+		var lblMiss:String = scoreLblMiss;
+		var lblMisses:String = scoreLblMisses;
+		var lblAcc:String = scoreLblAcc;
+		var lblComboBreaks:String = scoreLblComboBreaks;
+		var lblAverage:String = scoreLblAverage;
+		var lblAccuracy:String = scoreLblAccuracy;
+		var lblRating:String = scoreLblRating;
+
+		// 预计算本地化的 ratingFC 文本（缺失时 ScoreLanguage 会回退到原始 token，保证兼容）
+		if (scoreFCCacheToken != ratingFC)
+		{
+			scoreFCCacheToken = ratingFC;
+			scoreFCCacheText = ScoreLanguage.getRatingFC(ratingFC);
+		}
+		var ratingFCText:String = scoreFCCacheText;
+		// 评分名（ratingStuff）的展示用本地化文本；ratingName 本体仍保持英文 token，不影响判定/脚本
+		if (scoreRatingCacheToken != ratingName)
+		{
+			scoreRatingCacheToken = ratingName;
+			scoreRatingCacheText = ScoreLanguage.getRatingName(ratingName);
+		}
+		var ratingNameDisp:String = scoreRatingCacheText;
 
 	var str:String = ratingNameDisp;
         var percent:Float = 0; // 提前声明并初始化
@@ -6735,13 +6882,15 @@ ensureNoteLodBuffer(lodCols, lodStride);
 		setOnScripts('botPlay', cpuControlled);
 		callOnScripts('onUpdatePost', [elapsed]);
 		flushJudgePopupVisual();
+		flushScoreHudVisual();
 	}
 
 	// ============ A1: onDraw / onDrawPost 回调 ============
 	override function draw():Void
 	{
-		// 兜底：若 update 因死亡/暂停等分支提前返回，仍在渲染前刷新本帧合并弹窗。
+		// 兜底：若 update 因死亡/暂停等分支提前返回，仍在渲染前刷新本帧合并弹窗和计分文本。
 		flushJudgePopupVisual();
+		flushScoreHudVisual();
 		callOnScripts('onDraw');
 		super.draw();
 		callOnScripts('onDrawPost');

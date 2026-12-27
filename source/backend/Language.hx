@@ -321,6 +321,8 @@ class ScoreLanguage
 {
 	private static var scoreLang:Map<String, String> = new Map<String, String>();
 	private static var loaded:Bool = false;
+	// 每次 reload 分数语言包时递增，供 PlayState 缓存标签/译文时判断失效。
+	public static var loadVersion:Int = 0;
 
 	// 将设置值解析为分数文本语言代码（对应 assets/languages/scoretxt/ 下的文件名）。
 	// 'auto' 跟随游戏语言；其余选项值本身即语言代码，直接作为文件名返回。
@@ -362,6 +364,8 @@ class ScoreLanguage
 		// 目标语言文件缺失时回退到 en_us
 		if (lang != 'en_us')
 			tryLoad('en_us');
+
+		loadVersion++;
 	}
 
 	private static function tryLoad(lang:String):Bool
