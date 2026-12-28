@@ -618,6 +618,22 @@ inline public static function getSharedPath(file:String = '')
 	public static inline function backupsPath():String
 		return #if android StorageUtil.getExternalStorageDirectory() #else Sys.getCwd() #end + 'backups/';
 
+	// 统一用户数据备份根目录（规范化尾斜杠），所有备份路径以此为基准
+	public static function backupsRoot():String
+	{
+		var root:String = backupsPath();
+		if (!root.endsWith('/') && !root.endsWith('\\')) root += '/';
+		return root;
+	}
+
+	// 设置备份目录（settings_*.json/b64/zlib）
+	public static inline function settingsBackupsPath():String
+		return backupsRoot() + 'settings/';
+
+	// 恢复前自动快照目录（auto_restore_*.zlib）
+	public static inline function settingsAutoBackupsPath():String
+		return backupsRoot() + 'settings/auto/';
+
 	static function scanMenuMusicFolders()
 	{
 		final dirs:Array<String> = [menuMusicAssetsBase() + 'assets/shared/music', menuMusicModsBase() + 'mods/music'];

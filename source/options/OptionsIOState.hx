@@ -7,33 +7,45 @@ import backend.Language;
 import backend.Paths;
 import backend.MusicBeatState;
 import flixel.FlxG;
-import flixel.FlxObject;
 import flixel.FlxSprite;
-import flixel.group.FlxGroup;
 import flixel.text.FlxText;
-import flixel.tweens.FlxTween;
-import flixel.tweens.FlxEase;
-import flixel.ui.FlxButton;
 import flixel.util.FlxTimer;
 import lime.system.Clipboard;
-import openfl.events.MouseEvent;
-import openfl.events.KeyboardEvent;
-import openfl.ui.Keyboard;
 import sys.FileSystem;
 import sys.io.File;
 import states.editors.content.FileDialogHandler;
 import flash.net.FileFilter;
+import haxe.ui.Toolkit;
+import haxe.ui.core.Screen;
+import haxe.ui.core.Component;
+import haxe.ui.components.Button;
+import haxe.ui.components.CheckBox;
+import haxe.ui.components.Label;
+import haxe.ui.components.TextArea;
+import haxe.ui.containers.Box;
+import haxe.ui.containers.HBox;
+import haxe.ui.containers.VBox;
+import haxe.ui.containers.ScrollView;
+import haxe.ui.constants.ScrollMode;
+import haxe.ui.events.MouseEvent as UIMouseEvent;
+import haxe.ui.events.UIEvent;
+import haxe.ui.focus.FocusManager;
 
 /**
- * 设置导入导出子界面。纯 Flixel，零 openfl 依赖。
+ * 设置备份与恢复界面（HaxeUI 版）。
+ * 布局、裁剪与滚动交由 HaxeUI，Flixel 仅负责底层背景与标题。
  */
 class OptionsIOState extends MusicBeatState
 {
-	static var PAD_X:Float = 60;
-	static var PAD_TOP:Float = 60;
-	static var TAB_H:Float = 44;
+	static inline var C_BG:Int = 0xFF12141A;
+	static inline var C_TEXT:Int = 0xFFF2F5FA;
+	static inline var C_MUTED:Int = 0xFFAAB3C2;
+	static inline var C_ACCENT:Int = 0xFFD8B25C;
+	static inline var C_SUCCESS:Int = 0xFF52AD70;
+	static inline var C_DANGER:Int = 0xFFC25C5C;
+	static inline var PREVIEW_MAX_CHARS:Int = 4000;
+	static inline var MAX_AUTO_SNAPSHOTS:Int = 5;
 
-	var curTab:String = 'export';
 	var exportConfig:ExportConfig = new ExportConfig();
 	var exportResultText:String = '';
 	var exportFormatIdx:Int = 0;
@@ -42,309 +54,505 @@ class OptionsIOState extends MusicBeatState
 	var importParsedObj:Dynamic = null;
 	var importSectionsEnabled:Map<String, Bool> = [];
 	var gameClipboard:String = '';
-	var antialias:Bool = true;
+	var curTab:String = 'export';
 
-	var bg:FlxSprite;
-	var headerText:FlxText;
-	var tabExportBtn:FlxButton;
-	var tabImportBtn:FlxButton;
-	var tabIndicator:FlxSprite;
-	var contentGroup:FlxGroup;
+	var ui:Array<Component> = [];
+	var dialogUi:Array<Component> = [];
+	var dialogSeq:Int = 0; // 每次 pushDialog 自增，用于判断回调是否已打开新弹窗
 	var hintText:FlxText;
-
-	// 导出预览
-	var exportPreviewGroup:FlxGroup;
-	var exportPreviewBg:FlxSprite;
-	var exportPreviewText:FlxText;
-	var exportScrollY:Float = 0;
-	var exportScrollMax:Float = 0;
-	var exportMaskX:Float = 0;
-	var exportMaskY:Float = 0;
-	var exportMaskW:Int = 0;
-	var exportMaskH:Int = 0;
-	var exportTextBaseY:Float = 0;
-
-	var grpExport:FlxGroup;
-	var exportCheckboxes:Array<FlxButton> = [];
-	var exportCbStates:Array<Bool> = [];
-	var formatButtons:Array<FlxButton> = [];
-	var exportBtnGenerate:FlxButton;
-	var exportBtnCopy:FlxButton;
-	var exportBtnSaveFile:FlxButton;
-	#if desktop
-	var exportBtnChoosePath:FlxButton;
-	#end
-	var importBtnChooseFile:FlxButton;
-	var importBtnBackupList:FlxButton;
+	var shellRoot:Box;
+	var exportPage:Box;
+	var importPage:Box;
+	var formatButtons:Array<Button> = [];
+	var exportTabBtn:Button;
+	var importTabBtn:Button;
+	var exportArea:TextArea;
+	var importArea:TextArea;
+	var parseResultLabel:Label;
+	var importSectionBox:VBox;
+	var importConfirmBtn:Button;
+	var importCancelBtn:Button;
 	var _fileDlg:FileDialogHandler;
 
-	var grpImport:FlxGroup;
-	var importAreaBg:FlxSprite;
-	var importPreviewText:FlxText;
-	var importBtnPaste:FlxButton;
-	var importBtnClear:FlxButton;
-	var importBtnParse:FlxButton;
-	var importParseResultText:FlxText;
-
-	var importListGroup:FlxGroup;
-	var importListBg:FlxSprite;
-	var importScrollY:Float = 0;
-	var importScrollMax:Float = 0;
-	var importListMaskX:Float = 0;
-	var importListMaskY:Float = 0;
-	var importListMaskW:Int = 0;
-	var importListMaskH:Int = 0;
-	var importBaseYs:Array<Float> = [];
-
-	var importBtnConfirm:FlxButton;
-	var importBtnCancel:FlxButton;
-
-	var touchStartY:Float = -1;
-	var touchLastScrollY:Float = 0;
-	var touchActiveScrollTarget:Int = -1;
-	var confirmDialog:FlxGroup = null;
-	var resultDialog:FlxGroup = null;
-
-	// 备份文件列表弹层（手机/桌面均可直接从 backups 目录读回）
-	var backupListDialog:FlxGroup = null;
-	var backupListGroup:FlxGroup = null;
-	var backupListScrollY:Float = 0;
-	var backupListScrollMax:Float = 0;
-	var backupListBaseYs:Array<Float> = [];
-	var backupListMaskX:Float = 0;
-	var backupListMaskY:Float = 0;
-	var backupListMaskW:Int = 0;
-	var backupListMaskH:Int = 0;
+	static var SECTION_KEYS:Array<String> = ['prefs', 'keyboard', 'gamepad', 'mobile', 'gameplay', 'scores', 'achievements', 'saves'];
+	static var SECTION_LABELS:Array<String> = ['io_sec_prefs', 'io_sec_keyboard', 'io_sec_gamepad', 'io_sec_mobile', 'io_sec_gameplay', 'io_sec_scores', 'io_sec_achievements', 'io_sec_saves'];
 
 	public function new()
 	{
 		super();
-		antialias = ClientPrefs.data.antialiasing;
 	}
 
 	override function create()
 	{
 		super.create();
-		bg = new FlxSprite().makeGraphic(Std.int(FlxG.width), Std.int(FlxG.height), 0xE5000000);
-		bg.alpha = 0.85;
+		FlxG.mouse.visible = true;
+		initToolkit();
+		initTheme();
+		migrateLegacyBackups();
+
+		var bg:FlxSprite = new FlxSprite().makeGraphic(Std.int(FlxG.width), Std.int(FlxG.height), C_BG);
 		add(bg);
+		var header:FlxText = new FlxText(60, 10, FlxG.width - 260, Language.get('settings_io_title'), 28);
+		header.setFormat(Paths.font(Language.get('game_font')), 28, C_TEXT, LEFT, flixel.text.FlxTextBorderStyle.OUTLINE, flixel.util.FlxColor.BLACK);
+		header.borderSize = 2;
+		add(header);
+		hintText = new FlxText(60, FlxG.height - 26, FlxG.width - 120, Language.get('io_hint'), 16);
+		hintText.setFormat(Paths.font(Language.get('game_font')), 16, C_MUTED, LEFT, flixel.text.FlxTextBorderStyle.OUTLINE, flixel.util.FlxColor.BLACK);
+		hintText.borderSize = 1;
+		add(hintText);
 
-		headerText = new FlxText(PAD_X, 16, FlxG.width - PAD_X * 2, Language.get('settings_io_title'), 28);
-		headerText.setFormat(Paths.font(Language.get('game_font')), 28, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		headerText.borderSize = 3;
-		headerText.antialiasing = antialias;
-		add(headerText);
-
-		// 右上角关闭按钮
-		// 右上角关闭按钮（"退出"）
-		var closeBtn = new FlxButton(FlxG.width - PAD_X - 90, 10, Language.get('io_exit'), function() { backToOptions(); });
-		closeBtn.width = 90; closeBtn.height = 44;
-		closeBtn.makeGraphic(90, 44, 0xFF884444);
-		closeBtn.label.setFormat(Paths.font(Language.get('game_font')), 22, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		closeBtn.label.borderSize = 2; closeBtn.label.antialiasing = antialias;
-		add(closeBtn);
-
-		var tabW:Float = 160;
-		var tabGap:Float = 20;
-		var tabStartX:Float = (FlxG.width - tabW * 2 - tabGap) / 2;
-		tabExportBtn = makeTab(tabStartX, PAD_TOP, tabW, TAB_H, Language.get('io_export'), 'export', true);
-		tabImportBtn = makeTab(tabStartX + tabW + tabGap, PAD_TOP, tabW, TAB_H, Language.get('io_import'), 'import', false);
-		add(tabExportBtn);
-		add(tabImportBtn);
-
-		tabIndicator = new FlxSprite().makeGraphic(Std.int(tabW), 4, 0xFFFFD700);
-		tabIndicator.x = tabExportBtn.x;
-		tabIndicator.y = tabExportBtn.y + TAB_H + 2;
-		add(tabIndicator);
-
-		contentGroup = new FlxGroup();
-		add(contentGroup);
+		buildShell();
 		buildExportPanel();
 		buildImportPanel();
 		switchTab('export');
-
-		hintText = new FlxText(PAD_X, FlxG.height - 30, FlxG.width - PAD_X * 2, Language.get('io_hint'), 18);
-		hintText.setFormat(Paths.font(Language.get('game_font')), 18, 0xFFBBBBBB, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		hintText.borderSize = 1.5;
-		hintText.antialiasing = antialias;
-		add(hintText);
-
-		addTouchPad('LEFT_FULL', 'A_B_C');
-		addTouchPadCamera();
-		FlxG.stage.addEventListener(MouseEvent.MOUSE_WHEEL, onGlobalWheel);
-		FlxG.stage.addEventListener(KeyboardEvent.KEY_UP, onStageKeyUp);
+		// 同步完成布局与显示刷新，再一次性显示整页，避免转场帧出现「有底色无文字」
+		if (shellRoot != null)
+		{
+			shellRoot.syncComponentValidation(false);
+			shellRoot.hidden = false;
+			syncUI();
+		}
 	}
 
 	override function destroy()
 	{
-		if (FlxG.stage != null) FlxG.stage.removeEventListener(MouseEvent.MOUSE_WHEEL, onGlobalWheel);
-		if (FlxG.stage != null) FlxG.stage.removeEventListener(KeyboardEvent.KEY_UP, onStageKeyUp);
+		clearDialog();
+		clearUI();
 		super.destroy();
 	}
 
-	function onStageKeyUp(e:KeyboardEvent):Void
+	function initToolkit():Void
 	{
-		if (e.keyCode == Keyboard.ESCAPE)
+		if (!Toolkit.initialized)
 		{
-			if (resultDialog != null) { removeResultDialog(); return; }
-			if (backupListDialog != null) { removeBackupListDialog(); return; }
-			if (confirmDialog != null) { removeConfirmDialog(); return; }
-			backToOptions();
+			Toolkit.autoScale = false;
+			Toolkit.init();
 		}
+		FocusManager.instance.autoFocus = false;
 	}
 
-	function makeTab(x:Float, y:Float, w:Float, h:Float, label:String, tab:String, active:Bool):FlxButton
+	function initTheme():Void
 	{
-		// 注意：必须用 tab 标识（'export'/'import'）切换，不能用 label 反查语言文本，
-		// 否则切换语言后 label 与 Language.get 结果不一致会导致 tab 判定失效。
-		var btn = new FlxButton(x, y, label, function() { switchTab(tab); });
-		btn.width = w; btn.height = h; btn.label.text = label;
-		btn.label.setFormat(Paths.font(Language.get('game_font')), 22, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		btn.label.borderSize = 2; btn.label.antialiasing = antialias;
-		btn.makeGraphic(Std.int(w), Std.int(h), active ? 0xFF444444 : 0xFF222222);
-		return btn;
+		var font:String = Paths.font(Language.get('game_font'));
+		Toolkit.styleSheet.parse('
+			.io-btn { font-name: ${font}; font-size: 18px; background: #2E3645 #2E3645 vertical; color: #F2F5FA; border: 1px solid #4A5468; border-radius: 6px; filter: none; }
+			.io-btn .label { color: #F2F5FA; }
+			.io-btn:hover { background: #3A4458 #3A4458 vertical; border-color: #6C7891; }
+			.io-btn:down { background: #252C38 #252C38 vertical; }
+			.io-btn.accent { background: #D8B25C #D8B25C vertical; border-color: #E3C071; }
+			.io-btn.accent .label { color: #1A1D24; }
+			.io-btn.accent:hover { background: #E4C172 #E4C172 vertical; }
+			.io-btn.accent:down { background: #C19D4C #C19D4C vertical; }
+			.io-btn.danger { background: #C25C5C #C25C5C vertical; border-color: #D16B6B; }
+			.io-btn.danger .label { color: #FFFFFF; }
+			.io-btn.danger:hover { background: #D06A6A #D06A6A vertical; }
+			.io-btn.danger:down { background: #A94C4C #A94C4C vertical; }
+			.io-btn.success { background: #52AD70 #52AD70 vertical; border-color: #62BD80; }
+			.io-btn.success .label { color: #FFFFFF; }
+			.io-btn.success:hover { background: #61BC7F #61BC7F vertical; }
+			.io-btn.success:down { background: #42935E #42935E vertical; }
+			.io-tab { font-name: ${font}; font-size: 20px; background: #1A1F29 #1A1F29 vertical; color: #AAB3C2; border: 1px solid #3E4759; border-bottom-size: 1px; border-bottom-color: #3E4759; border-top-left-radius: 6px; border-top-right-radius: 6px; border-bottom-left-radius: 0px; border-bottom-right-radius: 0px; filter: none; }
+			.io-tab .label { color: #AAB3C2; }
+			.io-tab:hover { background: #252C38 #252C38 vertical; border-color: #4A5468; }
+			.io-tab:hover .label { color: #F2F5FA; }
+			.io-tab.io-tab-active { background: #202531 #202531 vertical; border-bottom-size: 3px; border-bottom-color: #D8B25C; }
+			.io-tab.io-tab-active .label { color: #E3C071; }
+			.io-tab-baseline { background-color: #3E4759; }
+			.io-panel { background-color: #202531; border: 1px solid #3E4759; border-radius: 6px; }
+			.io-panel-head { background-color: #272E3C; border: 1px solid #3E4759; border-radius: 6px; }
+			.io-gold-line { background-color: #D8B25C; }
+			.io-textarea { font-name: ${font}; font-size: 15px; color: #F2F5FA; background-color: #161B24; border: 1px solid #4A5468; border-radius: 6px; padding: 6px; }
+			.io-textarea:active { border-color: #D8B25C; }
+			.io-scroll { background-color: #1A1F29; border: 1px solid #3E4759; border-radius: 6px; }
+			.io-scroll .scrollview-contents { background-color: none; }
+			.io-scroll .scroll { background-color: #141820; border: none; border-radius: 3px; }
+			.io-scroll .scroll .button { background-color: #D8B25C; border: none; border-radius: 3px; filter: none; opacity: 0.85; }
+			.io-scroll .scroll .button:hover { background-color: #E4C172; opacity: 1; }
+			.io-scroll .vertical-scroll { border-left: 1px solid #3E4759; }
+			.io-scroll .horizontal-scroll { border-top: 1px solid #3E4759; }
+			.io-row { background-color: #252B38; border: 1px solid #3E4759; border-radius: 6px; pointer-events: true; cursor: pointer; }
+			.io-row:hover { background-color: #344054; border-color: #D8B25C; }
+			.io-row:down { background-color: #3B4A63; border-color: #E3C071; }
+			.io-overlay { background-color: #000000; background-opacity: 0.88; }
+			.io-checkbox { background-color: #202531; border-color: #4A5468; }
+			.io-checkbox:selected { background-color: #52AD70; border-color: #62BD80; }
+			.io-label { font-name: ${font}; font-size: 18px; color: #F2F5FA; }
+			.io-dialog-title { font-size: 22px; }
+			.io-muted { color: #AAB3C2; }
+			.io-gold { color: #E3C071; }
+			.io-green { color: #6BC488; }
+			.io-red { color: #E07A7A; }
+		');
 	}
 
-	static inline var PREVIEW_MAX_CHARS:Int = 4000;
-
-	function clamp(v:Float, lo:Float, hi:Float):Float { return Math.max(lo, Math.min(v, hi)); }
-
-	/** 文本框只显示摘要，避免整份备份（几十万字符）触发 TextField 换行卡死 */
-	function previewExcerpt(text:String):String
+	function track(comp:Component):Component
 	{
-		if (text == null) return '';
-		if (text.length <= PREVIEW_MAX_CHARS) return text;
-		return text.substr(0, PREVIEW_MAX_CHARS) + '\n... [' + text.length + ' / ' + PREVIEW_MAX_CHARS + ']';
+		ui.push(comp);
+		Screen.instance.addComponent(comp);
+		return comp;
 	}
 
-	function _refreshImportPreview():Void
+	/** Flixel 后端 FlxInputText 默认 selectionColor 为黑色，在深色输入框里几乎看不见 */
+	function styleTextSelection(area:TextArea):Void
 	{
-		if (importRawText.length == 0) { importPreviewText.text = Language.get('io_paste_here'); importPreviewText.color = 0xFF888888; }
-		else { importPreviewText.text = previewExcerpt(importRawText); importPreviewText.color = 0xFFCCCCCC; }
+		#if (haxeui_flixel && flixel >= "5.9.0")
+		try
+		{
+			var ti = area.getTextInput();
+			@:privateAccess var flxInput:flixel.text.FlxInputText = ti.tf;
+			flxInput.selectionColor = 0xFF4E79C4; // 明显蓝色选中高亮
+			flxInput.selectedTextColor = 0xFFFFFFFF;
+			flxInput.caretColor = 0xFFE3C071;
+		}
+		catch (e:Dynamic) {}
+		#end
 	}
 
-	function switchTab(tab:String):Void
+	/** 强制同步完成全屏 HaxeUI 布局与文字/样式显示，避免任何操作出现跨帧闪烁 */
+	function syncUI():Void
 	{
-		// 切 tab 时关闭弹窗
-		if (resultDialog != null) removeResultDialog();
-		if (confirmDialog != null) removeConfirmDialog();
-		if (backupListDialog != null) removeBackupListDialog();
-		curTab = tab;
-		tabExportBtn.makeGraphic(Std.int(tabExportBtn.width), Std.int(tabExportBtn.height), tab == 'export' ? 0xFF444444 : 0xFF222222);
-		tabImportBtn.makeGraphic(Std.int(tabImportBtn.width), Std.int(tabImportBtn.height), tab == 'import' ? 0xFF444444 : 0xFF222222);
-		FlxTween.tween(tabIndicator, { x: (tab == 'export') ? tabExportBtn.x : tabImportBtn.x }, 0.2, { ease: FlxEase.quadOut });
-		grpExport.visible = (tab == 'export');
-		grpImport.visible = (tab == 'import');
+		try
+		{
+			for (c in Screen.instance.rootComponents)
+				c.syncComponentValidation(false);
+		}
+		catch (e:Dynamic) {}
 	}
 
-	function isOverRect(mx:Float, my:Float, rx:Float, ry:Float, rw:Int, rh:Int):Bool
-	{ return mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh; }
-
-	function onGlobalWheel(e:MouseEvent):Void
+	/** Box 的 DefaultLayout 会把子项重排到 (0,0)；绝对定位的子项必须关闭 includeInLayout */
+	function abs(comp:Component):Component
 	{
-		if (backupListDialog != null && isOverRect(FlxG.mouse.x, FlxG.mouse.y, backupListMaskX, backupListMaskY, backupListMaskW, backupListMaskH))
-		{ backupListScrollY = Std.int(clamp(backupListScrollY + e.delta * 3, 0, backupListScrollMax)); applyBackupListScroll(); }
-		else if (curTab == 'export' && isOverRect(FlxG.mouse.x, FlxG.mouse.y, exportMaskX, exportMaskY, exportMaskW, exportMaskH))
-		{ exportScrollY = Std.int(clamp(exportScrollY + e.delta * 3, 0, exportScrollMax)); applyExportScroll(); }
-		else if (curTab == 'import' && importListBg != null && importListBg.visible
-			&& isOverRect(FlxG.mouse.x, FlxG.mouse.y, importListMaskX, importListMaskY, importListMaskW, importListMaskH))
-		{ importScrollY = Std.int(clamp(importScrollY + e.delta * 3, 0, importScrollMax)); applyImportListScroll(); }
+		comp.includeInLayout = false;
+		return comp;
+	}
+
+	function clearUI():Void
+	{
+		for (c in ui)
+		{
+			try Screen.instance.removeComponent(c) catch (e:Dynamic) {}
+			try c.destroy() catch (e:Dynamic) {}
+		}
+		ui = [];
+	}
+
+	function clearDialog():Void
+	{
+		for (c in dialogUi)
+		{
+			ui.remove(c);
+			try Screen.instance.removeComponent(c) catch (e:Dynamic) {}
+			try c.destroy() catch (e:Dynamic) {}
+		}
+		dialogUi = [];
+		syncUI(); // 弹窗移除后立即同步刷新底层，避免底层滞后一帧
+	}
+
+	function makeButton(text:String, style:String, cb:Void->Void):Button
+	{
+		var b:Button = new Button();
+		b.text = text;
+		b.allowFocus = false;
+		b.addClass('io-btn');
+		if (style != '') b.addClass(style);
+		b.registerEvent(UIMouseEvent.CLICK, function(_) cb());
+		return b;
+	}
+
+	function makeLabel(text:String, cls:String = ''):Label
+	{
+		var l:Label = new Label();
+		l.text = text;
+		l.addClass('io-label');
+		if (cls != '') l.addClass(cls);
+		return l;
+	}
+
+	function makeRowPanel():HBox
+	{
+		var box:HBox = new HBox();
+		box.addClass('io-panel');
+		box.padding = 0;
+		box.horizontalSpacing = 0;
+		return box;
+	}
+
+	function makePanel(title:String):VBox
+	{
+		var box:VBox = new VBox();
+		box.addClass('io-panel');
+		box.padding = 0;
+		box.verticalSpacing = 0;
+		if (title != null)
+		{
+			var head:Box = new Box();
+			head.addClass('io-panel-head');
+			head.height = 30;
+			var line:Box = new Box();
+			line.addClass('io-gold-line');
+			line.height = 3;
+			head.addComponent(abs(line));
+			var lbl:Label = makeLabel(title, 'io-gold');
+			lbl.x = 12; lbl.y = 8;
+			head.addComponent(abs(lbl));
+			box.addComponent(head);
+		}
+		return box;
+	}
+
+	function buildShell():Void
+	{
+		// Box 不自动重排子项，绝对坐标才生效；VBox/HBox 只用于内部一行/一列的自动排布
+		var root:Box = new Box();
+		root.width = FlxG.width;
+		root.height = FlxG.height;
+		root.hidden = true;
+		shellRoot = root;
+		track(root);
+
+		var top:HBox = new HBox();
+		top.x = 60; top.y = 62;
+		top.width = 1160; top.height = 46;
+		top.horizontalSpacing = 0; // 选项卡紧贴成一组
+		exportTabBtn = makeButton(Language.get('io_export'), 'io-tab', function() switchTab('export'));
+		exportTabBtn.width = 160; exportTabBtn.height = 44;
+		importTabBtn = makeButton(Language.get('io_import'), 'io-tab', function() switchTab('import'));
+		importTabBtn.width = 160; importTabBtn.height = 44;
+		var spacer:Box = new Box();
+		spacer.percentWidth = 100;
+		var exitBtn:Button = makeButton(Language.get('io_exit'), '', backToOptions);
+		exitBtn.width = 90; exitBtn.height = 44;
+		top.addComponent(exportTabBtn);
+		top.addComponent(importTabBtn);
+		top.addComponent(spacer);
+		top.addComponent(exitBtn);
+		root.addComponent(abs(top));
+
+		// 选项卡基线：从标签右缘延伸到退出按钮左侧，形成完整选项卡栏
+		var baseline:Box = new Box();
+		baseline.addClass('io-tab-baseline');
+		baseline.x = 60 + 320; baseline.y = 62 + 44;
+		baseline.width = 1160 - 320 - 90 - 16;
+		baseline.height = 1;
+		root.addComponent(abs(baseline));
+
+		exportPage = new Box();
+		exportPage.x = 60; exportPage.y = 120;
+		exportPage.width = 1160; exportPage.height = FlxG.height - 150;
+		root.addComponent(abs(exportPage));
+
+		importPage = new Box();
+		importPage.x = 60; importPage.y = 120;
+		importPage.width = 1160; importPage.height = FlxG.height - 150;
+		root.addComponent(abs(importPage));
+	}
+
+	function makeSectionCard(key:String, labelKey:String, detail:String, checked:Bool, onToggle:Bool->Void):HBox
+	{
+		var card:HBox = makeRowPanel();
+		card.width = 279; card.height = 56;
+		card.horizontalSpacing = 10;
+		var cb:CheckBox = new CheckBox();
+		cb.selected = checked;
+		cb.allowFocus = false;
+		cb.width = 44; cb.height = 44;
+		cb.verticalAlign = 'center';
+		cb.addClass('io-checkbox');
+		cb.registerEvent(UIEvent.CHANGE, function(_) onToggle(cb.selected));
+		card.addComponent(cb);
+		var texts:VBox = new VBox();
+		texts.verticalAlign = 'center';
+		texts.verticalSpacing = 2;
+		texts.addComponent(makeLabel(Language.get(labelKey)));
+		texts.addComponent(makeLabel(detail, 'io-muted'));
+		card.addComponent(texts);
+		return card;
 	}
 
 	function buildExportPanel():Void
 	{
-		grpExport = new FlxGroup();
-		contentGroup.add(grpExport);
-		var topY:Float = PAD_TOP + TAB_H + 16;
-		var leftX:Float = PAD_X;
-		var colW:Float = (FlxG.width - PAD_X * 2) / 2 - 10;
-		var rightX:Float = leftX + colW + 20;
+		var secTitle:Label = makeLabel(Language.get('io_export_sections'), 'io-gold');
+		secTitle.x = 0; secTitle.y = 0;
+		exportPage.addComponent(abs(secTitle));
 
-		var labelSections = new FlxText(leftX, topY, colW, Language.get('io_export_sections'), 22);
-		labelSections.setFormat(Paths.font(Language.get('game_font')), 22, 0xFFFFD700, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		labelSections.borderSize = 2; labelSections.antialiasing = antialias;
-		grpExport.add(labelSections);
+		var main:HBox = new HBox();
+		main.x = 0; main.y = 32;
+		main.horizontalSpacing = 20;
+		main.width = 1160;
+		var left:VBox = new VBox();
+		left.width = 570; left.verticalSpacing = 12;
+		var right:VBox = new VBox();
+		right.width = 570; right.verticalSpacing = 12;
 
-		var btnY:Float = FlxG.height - 80;
-		var sectionDefs:Array<String> = ['io_sec_prefs', 'io_sec_keyboard', 'io_sec_gamepad', 'io_sec_mobile', 'io_sec_gameplay', 'io_sec_scores', 'io_sec_achievements', 'io_sec_saves'];
-		var sectionKeys:Array<String> = ['prefs', 'keyboard', 'gamepad', 'mobile', 'gameplay', 'scores', 'achievements', 'saves'];
-		var cbStep:Float = Math.min(32, (btnY - (labelSections.y + 46)) / sectionDefs.length);
-		for (i in 0...sectionDefs.length)
+		for (r in 0...Std.int(SECTION_KEYS.length / 2))
 		{
-			var checkY = labelSections.y + 36 + i * cbStep;
-			var cb = new FlxButton(leftX, checkY, ''); cb.width = 22; cb.height = 22; cb.label.visible = false; cb.makeGraphic(22, 22, 0xFF00AA00);
-			var idx = i;
-			cb.onUp.callback = function() { exportCbStates[idx] = !exportCbStates[idx]; exportCheckboxes[idx].makeGraphic(22, 22, exportCbStates[idx] ? 0xFF00AA00 : 0xFF555555); setSectionInclude(sectionKeys[idx], exportCbStates[idx]); };
-			exportCheckboxes.push(cb); exportCbStates.push(true); grpExport.add(cb);
-			var lbl = new FlxText(leftX + 32, checkY + 2, colW - 32, Language.get(sectionDefs[i]), 18);
-			lbl.setFormat(Paths.font(Language.get('game_font')), 18, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-			lbl.borderSize = 1.5; lbl.antialiasing = antialias; grpExport.add(lbl);
+			var i:Int = r * 2;
+			var key:String = SECTION_KEYS[i];
+			var key2:String = SECTION_KEYS[i + 1];
+			var row:HBox = new HBox();
+			row.horizontalSpacing = 12;
+			row.addComponent(makeSectionCard(key, SECTION_LABELS[i], getExportSectionDetail(key), getSectionInclude(key), function(v) setSectionInclude(key, v)));
+			row.addComponent(makeSectionCard(key2, SECTION_LABELS[i + 1], getExportSectionDetail(key2), getSectionInclude(key2), function(v) setSectionInclude(key2, v)));
+			left.addComponent(row);
 		}
 
-		var labelFmt = new FlxText(rightX, topY, colW, Language.get('io_export_format'), 22);
-		labelFmt.setFormat(Paths.font(Language.get('game_font')), 22, 0xFFFFD700, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		labelFmt.borderSize = 2; labelFmt.antialiasing = antialias; grpExport.add(labelFmt);
+		right.addComponent(makeLabel(Language.get('io_export_format'), 'io-gold'));
 		var fmtNames:Array<String> = ['io_fmt_json', 'io_fmt_b64', 'io_fmt_zlib'];
 		var fmtVals:Array<String> = ['json', 'base64', 'zlib'];
 		for (i in 0...3)
 		{
-			var fBtn = new FlxButton(rightX, labelFmt.y + 36 + i * 48, Language.get(fmtNames[i]));
-			fBtn.width = colW; fBtn.height = 34;
-			fBtn.makeGraphic(Std.int(colW), 34, (i == exportFormatIdx) ? 0xFF444444 : 0xFF222222);
-			fBtn.label.setFormat(Paths.font(Language.get('game_font')), 20, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-			fBtn.label.borderSize = 1.5; fBtn.label.antialiasing = antialias; fBtn.label.x = 12;
-			var idx = i;
-			fBtn.onUp.callback = function() { exportFormatIdx = idx; for (j in 0...formatButtons.length) formatButtons[j].makeGraphic(Std.int(colW), 34, (j == idx) ? 0xFF444444 : 0xFF222222); exportConfig.format = fmtVals[idx]; };
-			formatButtons.push(fBtn); grpExport.add(fBtn);
+			var idx:Int = i;
+			var b:Button = makeButton(Language.get(fmtNames[i]), '', function() {
+				exportFormatIdx = idx;
+				exportConfig.format = fmtVals[idx];
+				refreshFormatCards();
+			});
+			b.width = 570; b.height = 40;
+			right.addComponent(b);
+			formatButtons.push(b);
 		}
+		refreshFormatCards();
 
-		exportMaskX = rightX; exportMaskY = topY + 220; exportMaskW = Std.int(colW); exportMaskH = Std.int(Math.max(80, btnY - exportMaskY - 6));
-		exportPreviewBg = new FlxSprite().makeGraphic(exportMaskW, exportMaskH, 0xFF111111);
-		exportPreviewBg.x = exportMaskX; exportPreviewBg.y = exportMaskY; exportPreviewBg.scrollFactor.set(); grpExport.add(exportPreviewBg);
+		var preview:VBox = makePanel(Language.get('io_export_preview'));
+		preview.width = 570; preview.height = 120;
+		exportArea = new TextArea();
+		exportArea.width = 558; exportArea.height = 80;
+		exportArea.text = Language.get('io_paste_here');
+		exportArea.addClass('io-textarea');
+		styleTextSelection(exportArea);
+		preview.addComponent(exportArea);
+		right.addComponent(preview);
 
-		exportPreviewGroup = new FlxGroup(); grpExport.add(exportPreviewGroup);
-		exportPreviewText = new FlxText(exportMaskX + 4, exportMaskY + 4, exportMaskW - 8, '', 13);
-		exportPreviewText.setFormat(Paths.font("vcr.ttf"), 13, 0xFFCCCCCC, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		exportPreviewText.borderSize = 1; exportPreviewText.antialiasing = false;
-		// 关键：开启 openfl TextField 原生换行 + 裁剪（wordWrap 在 Flixel 封装层无效）
-		exportPreviewText.textField.multiline = true;
-		exportPreviewText.textField.wordWrap = true;
-		exportPreviewText.textField.selectable = false;
-		exportPreviewText.textField.width = exportMaskW - 8;
-		exportPreviewText.textField.height = exportMaskH - 8;
-		exportTextBaseY = exportPreviewText.y;
-		exportPreviewGroup.add(exportPreviewText);
+		main.addComponent(left);
+		main.addComponent(right);
+		exportPage.addComponent(abs(main));
 
-		exportBtnGenerate = new FlxButton(rightX, btnY, Language.get('io_generate'), onGenerate);
-		exportBtnGenerate.width = 130; exportBtnGenerate.height = 40; exportBtnGenerate.makeGraphic(130, 40, 0xFF228B22);
-		exportBtnGenerate.label.setFormat(Paths.font(Language.get('game_font')), 18, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		exportBtnGenerate.label.borderSize = 2; exportBtnGenerate.label.antialiasing = antialias; grpExport.add(exportBtnGenerate);
-
-		exportBtnCopy = new FlxButton(rightX + 140, btnY, Language.get('io_copy'), onCopy);
-		exportBtnCopy.width = 130; exportBtnCopy.height = 40; exportBtnCopy.makeGraphic(130, 40, 0xFF1E90FF);
-		exportBtnCopy.label.setFormat(Paths.font(Language.get('game_font')), 18, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		exportBtnCopy.label.borderSize = 2; exportBtnCopy.label.antialiasing = antialias; grpExport.add(exportBtnCopy);
-
-		exportBtnSaveFile = new FlxButton(rightX + 280, btnY, Language.get('io_save_file'), onSaveToFile);
-		exportBtnSaveFile.width = 130; exportBtnSaveFile.height = 40; exportBtnSaveFile.makeGraphic(130, 40, 0xFF9932CC);
-		exportBtnSaveFile.label.setFormat(Paths.font(Language.get('game_font')), 18, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		exportBtnSaveFile.label.borderSize = 2; exportBtnSaveFile.label.antialiasing = antialias; grpExport.add(exportBtnSaveFile);
-
+		var bar:HBox = new HBox();
+		bar.x = 0; bar.y = FlxG.height - 96 - 120;
+		bar.horizontalSpacing = 12;
+		bar.width = 1160;
+		var actions:Array<{label:String, style:String, cb:Void->Void}> = [
+			{label: Language.get('io_generate'), style: 'accent', cb: onGenerate},
+			{label: Language.get('io_copy'), style: '', cb: onCopy},
+			{label: Language.get('io_save_file'), style: '', cb: onSaveToFile}
+		];
 		#if desktop
-		exportBtnChoosePath = new FlxButton(rightX + 420, btnY, Language.get('io_choose_path'), onChooseSavePath);
-		exportBtnChoosePath.width = 130; exportBtnChoosePath.height = 40; exportBtnChoosePath.makeGraphic(130, 40, 0xFFD2691E);
-		exportBtnChoosePath.label.setFormat(Paths.font(Language.get('game_font')), 16, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		exportBtnChoosePath.label.borderSize = 2; exportBtnChoosePath.label.antialiasing = antialias; grpExport.add(exportBtnChoosePath);
+		actions.push({label: Language.get('io_choose_path'), style: '', cb: onChooseSavePath});
 		#end
-
-		// Feedback 文本改用左下角 hintText（通过 hintText.color 切换颜色）
+		for (a in actions)
+		{
+			var b:Button = makeButton(a.label, a.style, a.cb);
+			b.percentWidth = 100;
+			b.height = 44;
+			bar.addComponent(b);
+		}
+		exportPage.addComponent(abs(bar));
 	}
 
-	function applyExportScroll():Void
+	function refreshFormatCards():Void
 	{
-		// 用 openfl TextField 原生 scrollV 滚动（比手动改 y 更稳定，自动配合裁剪）
-		if (exportPreviewText != null && exportPreviewText.textField != null)
-			exportPreviewText.textField.scrollV = Std.int(exportScrollY);
+		for (i in 0...formatButtons.length)
+		{
+			formatButtons[i].removeClass('accent');
+			if (i == exportFormatIdx) formatButtons[i].addClass('accent');
+		}
+		syncUI();
+	}
+
+	function buildImportPanel():Void
+	{
+		var card:VBox = makePanel(Language.get('io_paste_here'));
+		card.x = 0; card.y = 0;
+		card.width = 1160;
+		importArea = new TextArea();
+		importArea.width = 1140; importArea.height = 62;
+		importArea.addClass('io-textarea');
+		styleTextSelection(importArea);
+		card.addComponent(importArea);
+		importPage.addComponent(abs(card));
+
+		var row:HBox = new HBox();
+		row.x = 0; row.y = 114;
+		row.horizontalSpacing = 10;
+		row.width = 1160;
+		var acts:Array<{label:String, style:String, cb:Void->Void}> = [
+			{label: Language.get('io_paste_btn'), style: 'accent', cb: onPaste},
+			{label: Language.get('io_clear'), style: '', cb: onClearImport},
+			{label: Language.get('io_parse'), style: 'success', cb: runImportParse},
+			{label: Language.get('io_choose_file'), style: '', cb: onChooseImportFile},
+			{label: Language.get('io_backup_list'), style: '', cb: showBackupList}
+		];
+		for (a in acts)
+		{
+			var b:Button = makeButton(a.label, a.style, a.cb);
+			b.percentWidth = 100; b.height = 44;
+			row.addComponent(b);
+		}
+		importPage.addComponent(abs(row));
+
+		parseResultLabel = makeLabel('');
+		parseResultLabel.x = 0; parseResultLabel.y = 170;
+		parseResultLabel.width = 1160;
+		importPage.addComponent(abs(parseResultLabel));
+
+		var scroll:ScrollView = new ScrollView();
+		scroll.x = 0; scroll.y = 202;
+		scroll.width = 1160; scroll.height = 100;
+		scroll.addClass('io-scroll');
+		scroll.scrollMode = ScrollMode.INERTIAL;
+		importSectionBox = new VBox();
+		importSectionBox.width = 1130;
+		importSectionBox.verticalSpacing = 6;
+		scroll.addComponent(importSectionBox);
+		importPage.addComponent(abs(scroll));
+
+		var bar:HBox = new HBox();
+		bar.x = 0; bar.y = FlxG.height - 96 - 120;
+		bar.horizontalSpacing = 12;
+		bar.width = 1160;
+		var sp:Box = new Box();
+		sp.percentWidth = 100;
+		importCancelBtn = makeButton(Language.get('io_cancel'), '', clearImportPreview);
+		importCancelBtn.width = 168; importCancelBtn.height = 44;
+		importCancelBtn.hidden = true;
+		importConfirmBtn = makeButton(Language.get('io_confirm_import'), 'danger', showConfirmDialog);
+		importConfirmBtn.width = 200; importConfirmBtn.height = 44;
+		importConfirmBtn.hidden = true;
+		bar.addComponent(sp);
+		bar.addComponent(importCancelBtn);
+		bar.addComponent(importConfirmBtn);
+		importPage.addComponent(abs(bar));
+	}
+
+	function switchTab(tab:String):Void
+	{
+		clearDialog();
+		curTab = tab;
+		exportTabBtn.removeClass('io-tab-active');
+		importTabBtn.removeClass('io-tab-active');
+		if (tab == 'export') exportTabBtn.addClass('io-tab-active');
+		else importTabBtn.addClass('io-tab-active');
+		exportPage.hidden = (tab != 'export');
+		importPage.hidden = (tab != 'import');
+		syncUI();
+	}
+
+	// ===== 业务数据逻辑（与 Flixel 版一致） =====
+
+	function getSectionInclude(key:String):Bool
+	{
+		return switch (key)
+		{
+			case 'prefs': exportConfig.includePrefs;
+			case 'keyboard': exportConfig.includeKeyboard;
+			case 'gamepad': exportConfig.includeGamepad;
+			case 'mobile': exportConfig.includeMobile;
+			case 'gameplay': exportConfig.includeGameplay;
+			case 'scores': exportConfig.includeScores;
+			case 'achievements': exportConfig.includeAchievements;
+			case 'saves': exportConfig.includeSaves;
+			default: false;
+		};
 	}
 
 	function setSectionInclude(key:String, include:Bool):Void
@@ -362,45 +570,124 @@ class OptionsIOState extends MusicBeatState
 		}
 	}
 
+	function getExportSectionDetail(key:String):String
+	{
+		return switch (key)
+		{
+			case 'prefs': Std.string(Reflect.fields(ClientPrefs.data).length) + ' ' + Language.get('io_fields');
+			case 'keyboard': Std.string(Lambda.count(ClientPrefs.keyBinds)) + ' ' + Language.get('io_binds');
+			case 'gamepad': Std.string(Lambda.count(ClientPrefs.gamepadBinds)) + ' ' + Language.get('io_binds');
+			case 'mobile': Std.string(Lambda.count(ClientPrefs.mobileBinds)) + ' ' + Language.get('io_binds');
+			case 'gameplay': Std.string(Lambda.count(ClientPrefs.data.gameplaySettings)) + ' ' + Language.get('io_settings');
+			case 'scores': '3 ' + Language.get('io_fields');
+			case 'achievements': '2 ' + Language.get('io_fields');
+			case 'saves': Language.get('io_sec_saves');
+			default: '';
+		};
+	}
+
+	function previewExcerpt(text:String):String
+	{
+		if (text == null) return '';
+		if (text.length <= PREVIEW_MAX_CHARS) return text;
+		var info:String = StringTools.replace(Language.get('io_preview_excerpt'), '{0}', Std.string(text.length));
+		info = StringTools.replace(info, '{1}', Std.string(PREVIEW_MAX_CHARS));
+		return text.substr(0, PREVIEW_MAX_CHARS) + '\n... ' + info;
+	}
+
 	function onGenerate():Void
 	{
-		var any = exportConfig.includePrefs || exportConfig.includeKeyboard || exportConfig.includeGamepad
-			|| exportConfig.includeMobile || exportConfig.includeGameplay || exportConfig.includeScores
-			|| exportConfig.includeAchievements || exportConfig.includeSaves;
-		if (!any) { hintText.text = Language.get('io_nothing_to_export'); return; }
-		var fmtVals:Array<String> = ['json', 'base64', 'zlib'];
-		exportConfig.format = fmtVals[exportFormatIdx];
+		var any = false;
+		for (k in SECTION_KEYS) if (getSectionInclude(k)) any = true;
+		if (!any) { showHint(Language.get('io_nothing_to_export'), C_MUTED); return; }
+		exportConfig.format = ['json', 'base64', 'zlib'][exportFormatIdx];
 		exportResultText = ClientPrefs.exportSettings(exportConfig);
-		exportPreviewText.text = previewExcerpt(exportResultText);
-		exportScrollY = 0;
-		// 用 openfl TextField 原生 textHeight 算最大滚动
-		var tfH:Int = Std.int(exportPreviewText.textField != null ? exportPreviewText.textField.textHeight : 0);
-		exportScrollMax = Std.int(Math.max(0, tfH - (exportMaskH - 8) + 20));
-		applyExportScroll();
-		hintText.color = 0xFFBBBBBB;
-		hintText.text = Language.get('io_generated') + ': ' + exportResultText.length + ' ' + Language.get('io_chars');
+		exportArea.text = previewExcerpt(exportResultText);
+		exportArea.removeClass('io-muted');
+		syncUI();
+		showHint(Language.get('io_generated') + ': ' + exportResultText.length + ' ' + Language.get('io_chars'), C_MUTED);
 	}
 
 	function onCopy():Void
 	{
-		if (exportResultText.length == 0) { hintText.text = Language.get('io_nothing_to_copy'); return; }
+		if (exportResultText.length == 0) { showHint(Language.get('io_nothing_to_copy'), C_MUTED); return; }
 		gameClipboard = exportResultText;
-		try { Clipboard.text = exportResultText; hintText.color = 0xFFFFD700; hintText.text = Language.get('io_copied') + ' (' + exportResultText.length + ' ' + Language.get('io_chars') + ')'; }
-		catch (e:Dynamic) { hintText.color = 0xFFFFD700; hintText.text = Language.get('io_copied') + ' (' + Language.get('io_internal_only') + ')'; }
-		new FlxTimer().start(1.5, function(_) { hintText.color = 0xFFBBBBBB; hintText.text = Language.get('io_hint'); });
+		try { Clipboard.text = exportResultText; showHint(Language.get('io_copied'), C_ACCENT, 1.5); }
+		catch (e:Dynamic) { showHint(Language.get('io_copied') + ' (' + Language.get('io_internal_only') + ')', C_ACCENT, 1.5); }
 	}
 
-	// ===== 文件保存 / 导入 =====
+	function ensureDir(dir:String):Void
+	{
+		if (!FileSystem.exists(dir))
+		{
+			try { FileSystem.createDirectory(dir); } catch (e:Dynamic) {}
+		}
+	}
 
 	function _getSaveRootDir():String
 	{
-		// 跨平台：用户数据根目录跟随「存储位置」设置
-		var root:String = #if android StorageUtil.getExternalStorageDirectory() #else Sys.getCwd() + '/' #end + 'backups';
-		if (!FileSystem.exists(root))
+		var dir:String = Paths.settingsBackupsPath();
+		ensureDir(dir);
+		return dir;
+	}
+
+	function _getAutoSnapshotDir():String
+	{
+		var dir:String = Paths.settingsAutoBackupsPath();
+		ensureDir(dir);
+		return dir;
+	}
+
+	function isBackupFileName(lower:String):Bool
+	{
+		return (lower.startsWith('settings_') || lower.startsWith('auto_restore_'))
+			&& (lower.endsWith('.json') || lower.endsWith('.b64') || lower.endsWith('.zlib'));
+	}
+
+	/** 一次性把旧根目录的 settings_* / auto_restore_* 迁入子目录，不动谱面 .bkp */
+	function migrateLegacyBackups():Void
+	{
+		var root:String = Paths.backupsRoot();
+		var settingsDir:String = _getSaveRootDir();
+		var autoDir:String = _getAutoSnapshotDir();
+		try
 		{
-			try { FileSystem.createDirectory(root); } catch (e:Dynamic) {}
+			for (name in FileSystem.readDirectory(root))
+			{
+				var lower:String = name.toLowerCase();
+				if (!isBackupFileName(lower)) continue;
+				var targetDir:String = lower.startsWith('auto_restore_') ? autoDir : settingsDir;
+				var src:String = root + name;
+				var dst:String = targetDir + name;
+				if (FileSystem.exists(dst)) continue;
+				try { FileSystem.rename(src, dst); }
+				catch (e:Dynamic) { FlxG.log.warn('OptionsIOState: migrate backup failed $name: ' + e); }
+			}
 		}
-		return root;
+		catch (e:Dynamic) {}
+	}
+
+	/** 扫描设置备份、自动快照与旧根目录（迁移失败兜底），按文件名倒序 */
+	function collectBackupFiles():Array<{name:String, full:String}>
+	{
+		var out:Array<{name:String, full:String}> = [];
+		var seen:Map<String, Bool> = new Map();
+		for (dir in [_getSaveRootDir(), _getAutoSnapshotDir(), Paths.backupsRoot()])
+		{
+			try
+			{
+				for (name in FileSystem.readDirectory(dir))
+				{
+					var lower:String = name.toLowerCase();
+					if (!isBackupFileName(lower) || seen.exists(lower)) continue;
+					seen.set(lower, true);
+					out.push({name: name, full: dir + name});
+				}
+			}
+			catch (e:Dynamic) {}
+		}
+		out.sort(function(a, b) return a.name < b.name ? 1 : (a.name > b.name ? -1 : 0));
+		return out;
 	}
 
 	function _makeTimestampedFileName(fmt:String):String
@@ -415,20 +702,13 @@ class OptionsIOState extends MusicBeatState
 	function onSaveToFile():Void
 	{
 		if (exportResultText.length == 0) { onGenerate(); if (exportResultText.length == 0) return; }
-		var dir:String = _getSaveRootDir();
 		var fileName:String = _makeTimestampedFileName(exportConfig.format);
-		var fullPath:String = dir + '/' + fileName;
 		try
 		{
-			File.saveContent(fullPath, exportResultText);
-			hintText.color = 0xFFFFD700; hintText.text = Language.get('io_saved_to_file') + ': ' + fileName;
-		new FlxTimer().start(2.5, function(_) { hintText.color = 0xFFBBBBBB; hintText.text = Language.get('io_hint'); });
+			File.saveContent(_getSaveRootDir() + fileName, exportResultText);
+			showHint(Language.get('io_saved_to_file') + ': ' + fileName, C_ACCENT, 2.5);
 		}
-		catch (e:Dynamic)
-		{
-			hintText.color = 0xFFFF6666; hintText.text = Language.get('io_save_failed');
-		new FlxTimer().start(2.5, function(_) { hintText.color = 0xFFBBBBBB; hintText.text = Language.get('io_hint'); });
-		}
+		catch (e:Dynamic) { showHint(Language.get('io_save_failed'), C_DANGER, 2.5); }
 	}
 
 	#if desktop
@@ -440,12 +720,11 @@ class OptionsIOState extends MusicBeatState
 		var defaultName:String = _makeTimestampedFileName(exportConfig.format);
 		var filter:Array<FileFilter> = [new FileFilter('Backup Files', '*.' + ext + ';*.json;*.b64;*.zlib'), new FileFilter('All Files', '*.*')];
 		_fileDlg.save(defaultName, exportResultText,
-			function() { hintText.text = Language.get('io_saved_to_file') + ': ' + (_fileDlg.path != null ? _fileDlg.path : defaultName); },
+			function() { showHint(Language.get('io_saved_to_file') + ': ' + (_fileDlg.path != null ? _fileDlg.path : defaultName), C_ACCENT); },
 			function() {},
-			function() { hintText.text = Language.get('io_save_failed'); }
+			function() { showHint(Language.get('io_save_failed'), C_DANGER); }
 		);
 	}
-
 	#end
 
 	function onChooseImportFile():Void
@@ -457,180 +736,58 @@ class OptionsIOState extends MusicBeatState
 			{
 				try
 				{
-					// Android SAF 回调已提供文本；桌面则按路径读取
 					importRawText = (_fileDlg.data != null && _fileDlg.data.length > 0) ? _fileDlg.data : File.getContent(_fileDlg.path);
-					// 关键：换了源文件必须清旧解析结果，否则 buildImportSectionList 会残留旧 child
+					importArea.text = previewExcerpt(importRawText);
 					clearImportPreview();
-					_refreshImportPreview();
-					hintText.text = Language.get('io_loaded_from') + ': ' + (_fileDlg.path != null ? _fileDlg.path : '?');
+					showHint(Language.get('io_loaded_from') + ': ' + (_fileDlg.path != null ? _fileDlg.path : '?'), C_MUTED);
 				}
-				catch (e:Dynamic) { hintText.text = Language.get('io_load_failed'); }
+				catch (e:Dynamic) { showHint(Language.get('io_load_failed'), C_DANGER); }
 			},
 			function() {},
-			function() { hintText.text = Language.get('io_load_failed'); }
+			function() { showHint(Language.get('io_load_failed'), C_DANGER); }
 		);
 	}
 
-	function buildImportPanel():Void
+	function onPaste():Void
 	{
-		grpImport = new FlxGroup(); contentGroup.add(grpImport);
-		var topY:Float = PAD_TOP + TAB_H + 16;
-		var leftX:Float = PAD_X;
-		var w:Float = FlxG.width - PAD_X * 2;
-
-		var labelPaste = new FlxText(leftX, topY, w, Language.get('io_paste_here'), 20);
-		labelPaste.setFormat(Paths.font(Language.get('game_font')), 20, 0xFFFFD700, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		labelPaste.borderSize = 2; labelPaste.antialiasing = antialias; grpImport.add(labelPaste);
-
-		var areaH:Int = 180;
-		importAreaBg = new FlxSprite().makeGraphic(Std.int(w), areaH, 0xFF111111);
-		importAreaBg.x = leftX; importAreaBg.y = labelPaste.y + 32; importAreaBg.scrollFactor.set(); grpImport.add(importAreaBg);
-
-		// 预览文本（游戏内部渲染）+ 点击整个区域可编辑
-		importPreviewText = new FlxText(leftX + 8, importAreaBg.y + 6, Std.int(w) - 16, Language.get('io_paste_here'), 14);
-		importPreviewText.setFormat(Paths.font("vcr.ttf"), 14, 0xFF888888, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		importPreviewText.borderSize = 1; importPreviewText.antialiasing = false;
-		// 开启 openfl TextField 原生换行 + 裁剪
-		importPreviewText.textField.multiline = true;
-		importPreviewText.textField.wordWrap = true;
-		importPreviewText.textField.selectable = false;
-		importPreviewText.textField.width = Std.int(w) - 16;
-		importPreviewText.textField.height = areaH - 12;
-		grpImport.add(importPreviewText);
-
-		var btnRowY = importAreaBg.y + areaH + 6;
-		importBtnPaste = makeIOButton(leftX, btnRowY, 140, 36, Language.get('io_paste_btn'), 0xFF1E90FF, function() { try { var t:String = null; if (gameClipboard.length > 0) t = gameClipboard; else { try { t = Clipboard.text; } catch (_) {} } if (t != null && t.length > 0) { importRawText = t; _refreshImportPreview(); hintText.text = Language.get('io_pasted') + ' (' + t.length + ' ' + Language.get('io_chars') + ')'; } else hintText.text = Language.get('io_clipboard_empty'); } catch (e:Dynamic) { hintText.text = Language.get('io_clipboard_error'); } });
-		grpImport.add(importBtnPaste);
-		importBtnClear = makeIOButton(leftX + 150, btnRowY, 120, 36, Language.get('io_clear'), 0xFF884444, function() { importRawText = ''; _refreshImportPreview(); hintText.text = ''; });
-		grpImport.add(importBtnClear);
-		importBtnParse = makeIOButton(leftX + 280, btnRowY, 150, 36, Language.get('io_parse'), 0xFF228B22, function() { runImportParse(); });
-		grpImport.add(importBtnParse);
-		importBtnChooseFile = makeIOButton(leftX + 440, btnRowY, 170, 36, Language.get('io_choose_file'), 0xFF9932CC, function() { onChooseImportFile(); });
-		grpImport.add(importBtnChooseFile);
-		importBtnBackupList = makeIOButton(leftX + 620, btnRowY, 150, 36, Language.get('io_backup_list'), 0xFFD2691E, function() { showBackupList(); });
-		grpImport.add(importBtnBackupList);
-
-		var parseY = btnRowY + 46;
-		importParseResultText = new FlxText(leftX, parseY, w, '', 18);
-		importParseResultText.setFormat(Paths.font(Language.get('game_font')), 18, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		importParseResultText.borderSize = 2; importParseResultText.antialiasing = antialias; grpImport.add(importParseResultText);
-
-		var listTopY = parseY + 32;
-		var listBottomSafe = FlxG.height - 100;
-		var listH:Int = Std.int(Math.max(100, listBottomSafe - listTopY));
-		importListMaskX = leftX; importListMaskY = listTopY; importListMaskW = Std.int(w); importListMaskH = listH;
-
-		importListBg = new FlxSprite().makeGraphic(importListMaskW, importListMaskH, 0xFF181818);
-		importListBg.x = importListMaskX; importListBg.y = importListMaskY; importListBg.visible = false; importListBg.scrollFactor.set(); grpImport.add(importListBg);
-
-		importListGroup = new FlxGroup(); importListGroup.visible = false; grpImport.add(importListGroup);
-
-		importBtnConfirm = new FlxButton(leftX, FlxG.height - 80, Language.get('io_confirm_import'));
-		importBtnConfirm.width = 200; importBtnConfirm.height = 44; importBtnConfirm.makeGraphic(200, 44, 0xFFDC143C);
-		importBtnConfirm.label.setFormat(Paths.font(Language.get('game_font')), 22, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		importBtnConfirm.label.borderSize = 2; importBtnConfirm.label.antialiasing = antialias; importBtnConfirm.visible = false;
-		importBtnConfirm.onUp.callback = function() { showConfirmDialog(); }; grpImport.add(importBtnConfirm);
-
-		importBtnCancel = new FlxButton(leftX + 220, FlxG.height - 80, Language.get('io_cancel'));
-		importBtnCancel.width = 160; importBtnCancel.height = 44; importBtnCancel.makeGraphic(160, 44, 0xFF555555);
-		importBtnCancel.label.setFormat(Paths.font(Language.get('game_font')), 20, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		importBtnCancel.label.borderSize = 2; importBtnCancel.label.antialiasing = antialias; importBtnCancel.visible = false;
-		importBtnCancel.onUp.callback = function() { clearImportPreview(); }; grpImport.add(importBtnCancel);
-	}
-
-	function makeIOButton(x:Float, y:Float, w:Int, h:Int, label:String, color:Int, cb:Void->Void):FlxButton
-	{
-		var btn = new FlxButton(x, y, label, cb); btn.width = w; btn.height = h; btn.makeGraphic(w, h, color);
-		btn.label.setFormat(Paths.font(Language.get('game_font')), 18, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		btn.label.borderSize = 2; btn.label.antialiasing = antialias; return btn;
-	}
-
-	function applyImportListScroll():Void
-	{
-		var idx:Int = 0;
-		for (basic in importListGroup.members)
+		try
 		{
-			var child:FlxObject = cast basic;
-			var by:Float = (idx < importBaseYs.length) ? importBaseYs[idx] : child.y;
-			child.y = by - importScrollY;
-			child.visible = (child.y + child.height > importListMaskY && child.y < importListMaskY + importListMaskH);
-			idx++;
+			var t:String = null;
+			if (gameClipboard.length > 0) t = gameClipboard;
+			else { try { t = Clipboard.text; } catch (_) {} }
+			if (t != null && t.length > 0)
+			{
+				importRawText = t;
+				importArea.text = previewExcerpt(t);
+				clearImportPreview();
+				showHint(Language.get('io_pasted') + ' (' + t.length + ' ' + Language.get('io_chars') + ')', C_MUTED);
+			}
+			else showHint(Language.get('io_clipboard_empty'), C_MUTED);
 		}
+		catch (e:Dynamic) { showHint(Language.get('io_clipboard_error'), C_DANGER); }
 	}
 
-	function runImportParse():Void
+	function onClearImport():Void
 	{
-		if (importRawText.length == 0) { hintText.text = Language.get('io_nothing_to_parse'); return; }
-		importPreview = ClientPrefs.previewImport(importRawText);
-		importParsedObj = importPreview.parsedObj;
-		if (!importPreview.success)
-		{
-			importParseResultText.text = Language.get('io_parse_failed') + ': ' + importPreview.errorMsg;
-			importParseResultText.color = 0xFFFF6666; clearImportPreview(); return;
-		}
-		var secNames:Array<String> = [];
-		for (s in importPreview.loadedSections) secNames.push(sectionDisplayName(s));
-		var msg = Language.get('io_parse_ok') + ': ' + secNames.join(', ');
-		if (importPreview.appliedFieldCount > 0) msg += ' | ' + importPreview.appliedFieldCount + ' ' + Language.get('io_fields');
-		importParseResultText.text = msg; importParseResultText.color = 0xFF66FF66;
-		buildImportSectionList(); importBtnConfirm.visible = true; importBtnCancel.visible = true;
+		importRawText = '';
+		importArea.text = '';
+		clearImportPreview();
+		hintText.text = '';
 	}
 
 	function sectionDisplayName(s:String):String
 	{
-		switch (s)
-		{
-			case 'prefs': return Language.get('io_sec_prefs');
-			case 'keyboard': return Language.get('io_sec_keyboard');
-			case 'gamepad': return Language.get('io_sec_gamepad');
-			case 'mobile': return Language.get('io_sec_mobile');
-			case 'gameplay': return Language.get('io_sec_gameplay');
-			case 'scores': return Language.get('io_sec_scores');
-			case 'achievements': return Language.get('io_sec_achievements');
-			case 'saves': return Language.get('io_sec_saves');
-			default: return s;
-		}
+		for (i in 0...SECTION_KEYS.length)
+			if (SECTION_KEYS[i] == s) return Language.get(SECTION_LABELS[i]);
+		return s;
 	}
 
-	function buildImportSectionList():Void
+	function getSectionDetailShort(s:String):String
 	{
-		if (importListGroup != null)
-		{
-			var _membs = importListGroup.members.copy();
-			for (basic in _membs)
-			{
-				var cld:FlxObject = cast basic;
-				if (cld != null) importListGroup.remove(basic);
-				if (cld != null && cld.exists) cld.destroy();
-			}
-		}
-		importSectionsEnabled.clear(); importBaseYs = [];
-		importListBg.visible = true; importListGroup.visible = true;
-
-		var y:Float = importListMaskY + 8;
-		var lx:Float = importListMaskX + 12;
-		var rx:Float = importListMaskX + importListMaskW - 12;
-
-		var title = new FlxText(lx, y, rx - lx, Language.get('io_preview_title'), 16);
-		title.setFormat(Paths.font(Language.get('game_font')), 16, 0xFFFFD700, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		title.borderSize = 1.5; title.antialiasing = antialias; importListGroup.add(title); importBaseYs.push(y); y += title.height + 6;
-
-		for (s in importPreview.loadedSections)
-		{
-			importSectionsEnabled.set(s, true);
-			var curS = s;
-			var cb = new FlxButton(lx, y, ''); cb.width = 18; cb.height = 18; cb.makeGraphic(18, 18, 0xFF00AA00); cb.label.visible = false;
-			cb.onUp.callback = function() { var cur = importSectionsEnabled.get(curS); cur = !cur; importSectionsEnabled.set(curS, cur); cb.makeGraphic(18, 18, cur ? 0xFF00AA00 : 0xFF555555); };
-			importListGroup.add(cb); importBaseYs.push(y);
-			var lbl = new FlxText(lx + 26, y + 1, rx - lx - 26, sectionDisplayName(s), 16);
-			lbl.setFormat(Paths.font(Language.get('game_font')), 16, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-			lbl.borderSize = 1.5; lbl.antialiasing = antialias; importListGroup.add(lbl); importBaseYs.push(y + 1); y += 22;
-			var detail = new FlxText(lx + 26, y, rx - lx - 26, getSectionDetail(s), 13);
-			detail.setFormat(Paths.font("vcr.ttf"), 13, 0xFFBBBBBB, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-			detail.borderSize = 1; detail.antialiasing = false; detail.wordWrap = true; importListGroup.add(detail); importBaseYs.push(y); y += Math.max(detail.height + 4, 16);
-		}
-		importScrollY = 0; importScrollMax = Std.int(Math.max(0, y - importListMaskY - importListMaskH + 20));
-		applyImportListScroll();
+		if (importParsedObj == null) return '';
+		var sec:Dynamic = Reflect.field(importParsedObj, s);
+		if (sec == null || !ClientPrefs._dynaIsObject(sec)) return '';
+		return Std.string(Reflect.fields(sec).length);
 	}
 
 	function getSectionDetail(s:String):String
@@ -657,186 +814,185 @@ class OptionsIOState extends MusicBeatState
 				var unlocked:Int = 0;
 				if (Reflect.hasField(sec, 'unlocked') && Std.isOfType(Reflect.field(sec, 'unlocked'), Array))
 					unlocked = cast(Reflect.field(sec, 'unlocked'), Array<Dynamic>).length;
-				var vars:Int = 0;
-				if (Reflect.hasField(sec, 'variables') && ClientPrefs._dynaIsObject(Reflect.field(sec, 'variables')))
-					vars = Reflect.fields(Reflect.field(sec, 'variables')).length;
-				return unlocked + ' ' + Language.get('io_achievements_unlocked') + ' | ' + vars + ' ' + Language.get('io_achievements_vars');
+				return unlocked + ' ' + Language.get('io_achievements_unlocked');
 			case 'saves': return keys.length + ' .sol: ' + keys.slice(0, 3).join(', ') + (keys.length > 3 ? ' ...' : '');
 		}
 		return '';
+	}
+
+	function runImportParse():Void
+	{
+		// 用户直接编辑文本框时以编辑内容为准；程序载入的截断预览不覆盖完整 importRawText
+		if (importArea != null && importArea.text != null && importArea.text != previewExcerpt(importRawText))
+		{
+			importRawText = importArea.text;
+			clearImportPreview();
+		}
+		if (importRawText.length == 0) { showHint(Language.get('io_nothing_to_parse'), C_MUTED); return; }
+		importPreview = ClientPrefs.previewImport(importRawText);
+		importParsedObj = importPreview.parsedObj;
+		if (!importPreview.success)
+		{
+			parseResultLabel.text = Language.get('io_parse_failed') + ': ' + importPreview.errorMsg;
+			parseResultLabel.addClass('io-red'); parseResultLabel.removeClass('io-green');
+			clearImportPreview();
+			return;
+		}
+		var secNames:Array<String> = [];
+		for (s in importPreview.loadedSections) secNames.push(sectionDisplayName(s));
+		var msg = Language.get('io_parse_ok') + ': ' + secNames.join(', ');
+		if (importPreview.appliedFieldCount > 0) msg += ' | ' + importPreview.appliedFieldCount + ' ' + Language.get('io_fields');
+		parseResultLabel.text = msg;
+		parseResultLabel.addClass('io-green'); parseResultLabel.removeClass('io-red');
+		buildImportSectionList();
+		importConfirmBtn.hidden = false;
+		importCancelBtn.hidden = false;
+		syncUI();
+	}
+
+	function buildImportSectionList():Void
+	{
+		importSectionBox.removeAllComponents();
+		importSectionsEnabled.clear();
+		var row:HBox = null;
+		for (i in 0...importPreview.loadedSections.length)
+		{
+			if (i % 4 == 0) { row = new HBox(); row.horizontalSpacing = 10; importSectionBox.addComponent(row); }
+			var s:String = importPreview.loadedSections[i];
+			importSectionsEnabled.set(s, true);
+			var card:HBox = makeRowPanel();
+			card.width = 275; card.height = 42;
+			var cb:CheckBox = new CheckBox();
+			cb.selected = true; cb.allowFocus = false; cb.width = 32; cb.height = 32;
+			cb.verticalAlign = 'center';
+			cb.addClass('io-checkbox');
+			cb.registerEvent(UIEvent.CHANGE, function(_) importSectionsEnabled.set(s, cb.selected));
+			card.addComponent(cb);
+			var cnt:String = getSectionDetailShort(s);
+			var cardLbl:Label = makeLabel(sectionDisplayName(s) + (cnt.length > 0 ? ' · ' + cnt : ''));
+			cardLbl.verticalAlign = 'center';
+			card.addComponent(cardLbl);
+			row.addComponent(card);
+		}
 	}
 
 	function clearImportPreview():Void
 	{
 		importPreview = null;
 		importParsedObj = null;
-		if (importParseResultText != null) { importParseResultText.text = ''; importParseResultText.color = FlxColor.WHITE; }
-		if (importListBg != null) importListBg.visible = false;
-		if (importListGroup != null) importListGroup.visible = false;
-		if (importBtnConfirm != null) importBtnConfirm.visible = false;
-		if (importBtnCancel != null) importBtnCancel.visible = false;
+		if (parseResultLabel != null) { parseResultLabel.text = ''; parseResultLabel.removeClass('io-red'); parseResultLabel.removeClass('io-green'); }
+		if (importSectionBox != null) importSectionBox.removeAllComponents();
+		if (importConfirmBtn != null) importConfirmBtn.hidden = true;
+		if (importCancelBtn != null) importCancelBtn.hidden = true;
 		importSectionsEnabled.clear();
-		importBaseYs = [];
-		importScrollY = 0;
+		syncUI();
 	}
 
-	function applyBackupListScroll():Void
+	function showHint(msg:String, color:Int, resetSec:Float = 0):Void
 	{
-		if (backupListGroup == null) return;
-		var idx:Int = 0;
-		for (basic in backupListGroup.members)
-		{
-			var child:FlxObject = cast basic;
-			var by:Float = (idx < backupListBaseYs.length) ? backupListBaseYs[idx] : child.y;
-			child.y = by - backupListScrollY;
-			child.visible = (child.y + child.height > backupListMaskY && child.y < backupListMaskY + backupListMaskH);
-			idx++;
-		}
+		hintText.text = msg;
+		hintText.color = color;
+		if (resetSec > 0)
+			new FlxTimer().start(resetSec, function(_) { hintText.text = Language.get('io_hint'); hintText.color = C_MUTED; });
 	}
 
-	function removeBackupListDialog():Void
+	// ===== 弹层：HaxeUI overlay 保证底层不可点击 =====
+
+	function pushDialog(width:Float, minHeight:Float, title:String, titleClass:String):VBox
 	{
-		if (backupListDialog != null)
-		{
-			remove(backupListDialog);
-			backupListDialog.destroy();
-			backupListDialog = null;
-			backupListGroup = null;
-			backupListBaseYs = [];
-			backupListScrollY = 0;
-		}
+		clearDialog();
+		dialogSeq++;
+		var overlay:Box = new Box();
+		overlay.addClass('io-overlay');
+		overlay.x = 0; overlay.y = 0;
+		overlay.width = FlxG.width; overlay.height = FlxG.height;
+		// 遮罩立即显现，保证切换弹窗时底层不会有一帧「突然亮一下」
+		overlay.registerEvent(UIMouseEvent.CLICK, function(_) {});
+		track(overlay);
+		dialogUi.push(overlay);
+
+		var box:VBox = new VBox();
+		box.addClass('io-panel');
+		box.padding = 0; box.verticalSpacing = 12;
+		// 关键：绝不在空容器上设 min-height/height。HaxeUI 的 enforceSizeConstraints
+		// 会立即把 _height 固定为 minHeight，导致 autoHeight 永久失效、正文与按钮溢出框外。
+		box.width = width;
+		box.x = (FlxG.width - width) / 2;
+		box.y = (FlxG.height - minHeight) / 2;
+		box.hidden = true; // 布局完成前不绘制，消除高度/位置跳变
+		var head:Box = new Box();
+		head.addClass('io-panel-head'); head.height = 34;
+		var line:Box = new Box();
+		line.addClass('io-gold-line'); line.height = 3;
+		head.addComponent(abs(line));
+		var titleLbl:Label = makeLabel(title, 'io-dialog-title');
+		if (titleClass != '') titleLbl.addClass(titleClass);
+		titleLbl.x = 16; titleLbl.y = 6;
+		head.addComponent(abs(titleLbl));
+		box.addComponent(head);
+		track(box);
+		dialogUi.push(box);
+		return box;
 	}
 
-	function makeBackupLoadCallback(full:String):Void->Void
+	/** 所有子项加入后同步完成布局与显示刷新，再显示弹窗，杜绝跨帧闪烁与跳位 */
+	function finalizeDialog(box:VBox, minHeight:Float):Void
 	{
-		return function() { loadBackupFile(full); };
+		if (dialogUi.indexOf(box) < 0) return;
+		box.syncComponentValidation(false);
+		var h:Float = box.height;
+		// 仅在内容比最矮高度还小时才显式设高；此时 minHeight >= 内容高度，不会造成溢出
+		if (h < minHeight) { h = minHeight; box.height = h; }
+		box.y = (FlxG.height - h) / 2;
+		box.hidden = false;
+		syncUI();
 	}
 
-	function loadBackupFile(full:String):Void
+	function makeDialogButtons(box:VBox, buttons:Array<{label:String, style:String, cb:Void->Void}>):Void
 	{
-		try
+		var bar:HBox = new HBox();
+		bar.horizontalSpacing = 12;
+		bar.paddingLeft = 24; bar.paddingRight = 24; bar.paddingBottom = 16;
+		var sp:Box = new Box();
+		sp.percentWidth = 100;
+		bar.addComponent(sp);
+		for (b in buttons)
 		{
-			importRawText = File.getContent(full);
-			clearImportPreview();
-			_refreshImportPreview();
-			removeBackupListDialog();
-			runImportParse();
-			hintText.text = Language.get('io_loaded_from') + ': ' + full;
+			var btn:Button = makeButton(b.label, b.style, function() {
+				// 延后一帧避免在事件内销毁自身；先执行回调让新弹窗原子替换旧弹窗，
+				// 消除「先清旧遮罩、后建新遮罩」之间可能露出底层的一帧
+				new FlxTimer().start(0.01, function(_) {
+					var seq:Int = dialogSeq;
+					b.cb();
+					if (dialogSeq == seq && dialogUi.length > 0) clearDialog();
+				});
+			});
+			btn.width = 140; btn.height = 44;
+			bar.addComponent(btn);
 		}
-		catch (e:Dynamic) { hintText.text = Language.get('io_load_failed'); }
-	}
-
-	function showBackupList():Void
-	{
-		if (backupListDialog != null) removeBackupListDialog();
-		var dir:String = _getSaveRootDir();
-		var files:Array<String> = [];
-		try
-		{
-			for (name in FileSystem.readDirectory(dir))
-			{
-				var lower:String = name.toLowerCase();
-				if ((lower.startsWith('settings_') || lower.startsWith('auto_restore_'))
-					&& (lower.endsWith('.json') || lower.endsWith('.b64') || lower.endsWith('.zlib')))
-					files.push(name);
-			}
-		}
-		catch (e:Dynamic) {}
-		files.sort(function(a:String, b:String):Int return a < b ? 1 : (a > b ? -1 : 0));
-
-		var dlgW:Float = FlxG.width - 160;
-		var dlgH:Float = FlxG.height - 120;
-		var cx:Float = 80;
-		var cy:Float = 60;
-		backupListDialog = new FlxGroup(); add(backupListDialog);
-		var overlay = new FlxSprite().makeGraphic(Std.int(FlxG.width), Std.int(FlxG.height), 0xAA000000); overlay.scrollFactor.set(); backupListDialog.add(overlay);
-		var bg = new FlxSprite().makeGraphic(Std.int(dlgW), Std.int(dlgH), 0xFF1E1E1E); bg.x = cx; bg.y = cy; bg.scrollFactor.set(); backupListDialog.add(bg);
-		var title = new FlxText(cx + 20, cy + 12, dlgW - 140, Language.get('io_backup_list_title'), 24);
-		title.setFormat(Paths.font(Language.get('game_font')), 24, 0xFFFFD700, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		title.borderSize = 2; title.antialiasing = antialias; backupListDialog.add(title);
-		var closeBtn = new FlxButton(cx + dlgW - 110, cy + 10, Language.get('io_exit'), function() { removeBackupListDialog(); });
-		closeBtn.width = 90; closeBtn.height = 36; closeBtn.makeGraphic(90, 36, 0xFF884444);
-		closeBtn.label.setFormat(Paths.font(Language.get('game_font')), 18, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		closeBtn.label.borderSize = 2; closeBtn.label.antialiasing = antialias; backupListDialog.add(closeBtn);
-
-		backupListMaskX = Std.int(cx + 20);
-		backupListMaskY = cy + 62;
-		backupListMaskW = Std.int(dlgW - 40);
-		backupListMaskH = Std.int(dlgH - 120);
-		backupListGroup = new FlxGroup(); backupListDialog.add(backupListGroup);
-		backupListBaseYs = [];
-
-		var y:Float = backupListMaskY + 4;
-		if (files.length == 0)
-		{
-			var empty = new FlxText(backupListMaskX, y, backupListMaskW, Language.get('io_no_backups'), 20);
-			empty.setFormat(Paths.font(Language.get('game_font')), 20, 0xFFBBBBBB, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-			empty.borderSize = 1.5; empty.antialiasing = antialias; backupListGroup.add(empty);
-			backupListBaseYs.push(y);
-		}
-		else
-		{
-			for (name in files)
-			{
-				var full:String = dir + '/' + name;
-				var sizeStr:String = '';
-				try { sizeStr = Std.string(Math.round(FileSystem.stat(full).size / 1024)) + ' KB'; } catch (e:Dynamic) {}
-				var rowH:Int = 38;
-				var btn = new FlxButton(backupListMaskX, y, '', null);
-				btn.width = backupListMaskW; btn.height = rowH;
-				btn.makeGraphic(backupListMaskW, rowH, 0xFF2C2C2C);
-				btn.label.visible = false;
-				btn.onUp.callback = makeBackupLoadCallback(full);
-				backupListGroup.add(btn);
-				var lbl = new FlxText(backupListMaskX + 12, y + 8, backupListMaskW - 24, name + '  (' + sizeStr + ')', 18);
-				lbl.setFormat(Paths.font('vcr.ttf'), 18, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-				lbl.borderSize = 1; lbl.antialiasing = false; backupListGroup.add(lbl);
-				backupListBaseYs.push(y); backupListBaseYs.push(y);
-				y += rowH + 6;
-			}
-		}
-		backupListScrollY = 0;
-		backupListScrollMax = Std.int(Math.max(0, y - backupListMaskY - backupListMaskH + 20));
-		applyBackupListScroll();
+		box.addComponent(bar);
 	}
 
 	function showConfirmDialog():Void
 	{
-		// 防止重复点击：先关掉旧的
-		if (confirmDialog != null) removeConfirmDialog();
+		if (importPreview == null) return;
 		var toApply:Array<String> = [];
 		for (s in importPreview.loadedSections) if (importSectionsEnabled.get(s)) toApply.push(sectionDisplayName(s));
-		if (toApply.length == 0) { hintText.text = Language.get('io_nothing_to_apply'); return; }
-		var dlgW = FlxG.width - 200; var dlgH = 440; var cx:Float = 100; var cy:Float = (FlxG.height - dlgH) / 2;
-		confirmDialog = new FlxGroup(); add(confirmDialog);
-		var overlay = new FlxSprite().makeGraphic(Std.int(FlxG.width), Std.int(FlxG.height), 0xAA000000); overlay.scrollFactor.set(); confirmDialog.add(overlay);
-		var bg = new FlxSprite().makeGraphic(Std.int(dlgW), Std.int(dlgH), 0xFF222222); bg.x = cx; bg.y = cy; bg.scrollFactor.set(); confirmDialog.add(bg);
-		var title = new FlxText(cx + 20, cy + 16, dlgW - 40, Language.get('io_confirm_title'), 24);
-		title.setFormat(Paths.font(Language.get('game_font')), 24, 0xFFFF6666, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		title.borderSize = 2; title.antialiasing = antialias; confirmDialog.add(title);
+		if (toApply.length == 0) { showHint(Language.get('io_nothing_to_apply'), C_MUTED); return; }
 		var body:String = Language.get('io_confirm_warning') + '\n\n' + Language.get('io_confirm_will_apply') + '\n';
 		for (s in toApply) body += '  * ' + s + '\n';
 		body += '\n' + Language.get('io_confirm_snapshot') + '\n' + Language.get('io_confirm_prompt');
-		var bodyText = new FlxText(cx + 20, cy + 60, dlgW - 40, body, 18);
-		bodyText.setFormat(Paths.font(Language.get('game_font')), 18, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		bodyText.borderSize = 1.5; bodyText.antialiasing = antialias; bodyText.wordWrap = true; bodyText.scrollFactor.set(); confirmDialog.add(bodyText);
-		var btnY = cy + dlgH - 60;
-		var yesBtn = new FlxButton(cx + dlgW - 280, btnY, Language.get('io_yes_apply'));
-		yesBtn.width = 130; yesBtn.height = 40; yesBtn.makeGraphic(130, 40, 0xFFDC143C);
-		yesBtn.label.setFormat(Paths.font(Language.get('game_font')), 20, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		yesBtn.label.borderSize = 2; yesBtn.label.antialiasing = antialias; 		// 延后一帧销毁弹窗，避免在按钮 onUp 回调内 destroy 自身
-		yesBtn.onUp.callback = function() { new FlxTimer().start(0.01, function(_) { removeConfirmDialog(); doConfirmImport(); }); };
-		confirmDialog.add(yesBtn);
-		var noBtn = new FlxButton(cx + dlgW - 140, btnY, Language.get('io_no_cancel'));
-		noBtn.width = 120; noBtn.height = 40; noBtn.makeGraphic(120, 40, 0xFF555555);
-		noBtn.label.setFormat(Paths.font(Language.get('game_font')), 20, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		noBtn.label.borderSize = 2; noBtn.label.antialiasing = antialias; noBtn.onUp.callback = function() { new FlxTimer().start(0.01, function(_) { removeConfirmDialog(); }); };
-		confirmDialog.add(noBtn);
-	}
 
-	function removeConfirmDialog():Void
-	{
-		if (confirmDialog != null) { remove(confirmDialog); confirmDialog.destroy(); confirmDialog = null; }
+		var dlgH:Float = Math.min(600, Math.max(260, 130 + toApply.length * 26));
+		var box:VBox = pushDialog(840, dlgH, Language.get('io_confirm_title'), 'io-red');
+		var lbl:Label = makeLabel(body);
+		lbl.width = 790; lbl.paddingLeft = 24; lbl.paddingRight = 24;
+		box.addComponent(lbl);
+		makeDialogButtons(box, [
+			{label: Language.get('io_no_cancel'), style: '', cb: function() {}},
+			{label: Language.get('io_yes_apply'), style: 'danger', cb: doConfirmImport}
+		]);
+		finalizeDialog(box, dlgH);
 	}
 
 	function writePreRestoreSnapshot():String
@@ -844,9 +1000,10 @@ class OptionsIOState extends MusicBeatState
 		try
 		{
 			var cfg = new ExportConfig();
-			cfg.format = 'zlib'; // 快照含全部 .sol，压缩后体积更小
+			cfg.format = 'zlib';
 			var name:String = 'auto_restore_' + _makeTimestampedFileName('zlib').substr('settings_'.length);
-			File.saveContent(_getSaveRootDir() + '/' + name, ClientPrefs.exportSettings(cfg));
+			File.saveContent(_getAutoSnapshotDir() + name, ClientPrefs.exportSettings(cfg));
+			pruneAutoSnapshots();
 			return name;
 		}
 		catch (e:Dynamic)
@@ -856,38 +1013,38 @@ class OptionsIOState extends MusicBeatState
 		}
 	}
 
-	function removeResultDialog():Void
+	/** 自动快照只保留最近 MAX_AUTO_SNAPSHOTS 份，避免反复导入堆积 */
+	function pruneAutoSnapshots():Void
 	{
-		if (resultDialog != null)
+		var dir:String = _getAutoSnapshotDir();
+		var snaps:Array<String> = [];
+		try
 		{
-			remove(resultDialog);
-			resultDialog.destroy();
-			resultDialog = null;
+			for (name in FileSystem.readDirectory(dir))
+				if (name.toLowerCase().startsWith('auto_restore_') && name.toLowerCase().endsWith('.zlib'))
+					snaps.push(name);
+		}
+		catch (e:Dynamic) { return; }
+		if (snaps.length <= MAX_AUTO_SNAPSHOTS) return;
+		snaps.sort(function(a, b) return a < b ? 1 : (a > b ? -1 : 0));
+		for (i in MAX_AUTO_SNAPSHOTS...snaps.length)
+		{
+			try { FileSystem.deleteFile(dir + snaps[i]); } catch (e:Dynamic) {}
 		}
 	}
 
 	function showResultDialog(msg:String, isError:Bool):Void
 	{
-		if (resultDialog != null) removeResultDialog();
-		var dlgW = FlxG.width - 200;
-		var dlgH = 320;
-		var cx:Float = 100;
-		var cy:Float = (FlxG.height - dlgH) / 2;
-		resultDialog = new FlxGroup(); add(resultDialog);
-		var overlay = new FlxSprite().makeGraphic(Std.int(FlxG.width), Std.int(FlxG.height), 0xAA000000); overlay.scrollFactor.set(); resultDialog.add(overlay);
-		var bg = new FlxSprite().makeGraphic(Std.int(dlgW), Std.int(dlgH), 0xFF222222); bg.x = cx; bg.y = cy; bg.scrollFactor.set(); resultDialog.add(bg);
-		var title = new FlxText(cx + 20, cy + 16, dlgW - 40, isError ? Language.get('io_import_failed') : Language.get('io_import_ok'), 24);
-		title.setFormat(Paths.font(Language.get('game_font')), 24, isError ? 0xFFFF6666 : 0xFF66FF66, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		title.borderSize = 2; title.antialiasing = antialias; resultDialog.add(title);
-		var bodyText = new FlxText(cx + 20, cy + 64, dlgW - 40, msg, 18);
-		bodyText.setFormat(Paths.font(Language.get('game_font')), 18, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		bodyText.borderSize = 1.5; bodyText.antialiasing = antialias; bodyText.wordWrap = true; bodyText.scrollFactor.set(); resultDialog.add(bodyText);
-		var okBtn = new FlxButton(cx + dlgW - 160, cy + dlgH - 60, Language.get('io_exit'));
-		okBtn.width = 130; okBtn.height = 40; okBtn.makeGraphic(130, 40, 0xFF228B22);
-		okBtn.label.setFormat(Paths.font(Language.get('game_font')), 20, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		okBtn.label.borderSize = 2; okBtn.label.antialiasing = antialias;
-		okBtn.onUp.callback = function() { new FlxTimer().start(0.01, function(_) { removeResultDialog(); if (!isError) backToOptions(); }); };
-		resultDialog.add(okBtn);
+		var lines:Int = msg.split('\n').length;
+		var dlgH:Float = Math.min(560, Math.max(180, 110 + lines * 30));
+		var box:VBox = pushDialog(720, dlgH, isError ? Language.get('io_import_failed') : Language.get('io_import_ok'), isError ? 'io-red' : 'io-green');
+		var lbl:Label = makeLabel(msg);
+		lbl.width = 670; lbl.paddingLeft = 24; lbl.paddingRight = 24;
+		box.addComponent(lbl);
+		makeDialogButtons(box, [
+			{label: Language.get('io_done'), style: isError ? '' : 'accent', cb: function() { if (!isError) backToOptions(); }}
+		]);
+		finalizeDialog(box, dlgH);
 	}
 
 	function doConfirmImport():Void
@@ -900,64 +1057,114 @@ class OptionsIOState extends MusicBeatState
 		{
 			var msg:String = '';
 			if (result.appliedPrefsCount > 0 || result.skippedPrefsCount > 0)
-				msg += '\n' + Language.get('io_sec_prefs') + ': ' + result.appliedPrefsCount + ' / ' + (result.appliedPrefsCount + result.skippedPrefsCount) + ' ' + Language.get('io_fields');
-			if (snapshot != null) msg += '\n' + Language.get('io_snapshot_created') + ': ' + snapshot;
-			if (result.needsRestart) msg += '\n' + Language.get('io_restart_hint');
-			hintText.color = 0xFF66FF66;
-			hintText.text = msg;
+				msg += Language.get('io_sec_prefs') + ': ' + result.appliedPrefsCount + ' / ' + (result.appliedPrefsCount + result.skippedPrefsCount) + ' ' + Language.get('io_fields');
+			if (snapshot != null) msg += (msg.length > 0 ? '\n' : '') + Language.get('io_snapshot_created') + ': ' + snapshot;
+			if (result.needsRestart) msg += (msg.length > 0 ? '\n' : '') + Language.get('io_restart_hint');
+			showHint(msg, C_SUCCESS);
 			try { FlxG.sound.play(Paths.sound('KYE/notice')); } catch (e:Dynamic) {}
 			showResultDialog(msg, false);
 		}
 		else
 		{
 			var err:String = Language.get('io_import_failed') + ': ' + result.errorMsg;
-			hintText.color = 0xFFFF6666;
-			hintText.text = err;
+			showHint(err, C_DANGER);
 			showResultDialog(err, true);
 		}
 	}
 
-	override function update(elapsed:Float)
+	function loadBackupFile(full:String):Void
 	{
-		super.update(elapsed);
+		try
+		{
+			importRawText = File.getContent(full);
+			importArea.text = previewExcerpt(importRawText);
+			clearImportPreview();
+			clearDialog();
+			runImportParse();
+			showHint(Language.get('io_loaded_from') + ': ' + full, C_MUTED);
+		}
+		catch (e:Dynamic) { showHint(Language.get('io_load_failed'), C_DANGER); }
+	}
 
-		if (FlxG.mouse.justPressed)
-		{
-			touchStartY = FlxG.mouse.screenY; touchActiveScrollTarget = -1;
-			if (backupListDialog != null && isOverRect(FlxG.mouse.screenX, touchStartY, backupListMaskX, backupListMaskY, backupListMaskW, backupListMaskH)) touchActiveScrollTarget = 2;
-			else if (curTab == 'export' && isOverRect(FlxG.mouse.screenX, touchStartY, exportMaskX, exportMaskY, exportMaskW, exportMaskH)) touchActiveScrollTarget = 0;
-			else if (curTab == 'import' && importListBg != null && importListBg.visible && isOverRect(FlxG.mouse.screenX, touchStartY, importListMaskX, importListMaskY, importListMaskW, importListMaskH)) touchActiveScrollTarget = 1;
-			touchLastScrollY = touchStartY;
-		}
-		if (FlxG.mouse.pressed && touchStartY >= 0)
-		{
-			var curY = FlxG.mouse.screenY; var dy = curY - touchLastScrollY;
-			if (touchActiveScrollTarget == 0) { exportScrollY = Std.int(clamp(exportScrollY - dy, 0, exportScrollMax)); applyExportScroll(); }
-			else if (touchActiveScrollTarget == 1) { importScrollY = Std.int(clamp(importScrollY - dy, 0, importScrollMax)); applyImportListScroll(); }
-			else if (touchActiveScrollTarget == 2) { backupListScrollY = Std.int(clamp(backupListScrollY - dy, 0, backupListScrollMax)); applyBackupListScroll(); }
-			touchLastScrollY = curY;
-		}
-		if (FlxG.mouse.justReleased) { touchStartY = -1; touchActiveScrollTarget = -1; }
+	function showDeleteConfirmDialog(full:String, name:String):Void
+	{
+		var body:String = StringTools.replace(Language.get('io_delete_confirm_body'), '{0}', name);
+		var box:VBox = pushDialog(640, 230, Language.get('io_delete_confirm_title'), 'io-red');
+		var lbl:Label = makeLabel(body);
+		lbl.width = 590; lbl.paddingLeft = 24; lbl.paddingRight = 24;
+		box.addComponent(lbl);
+		makeDialogButtons(box, [
+			{label: Language.get('io_no_cancel'), style: '', cb: function() { showBackupList(); }},
+			{label: Language.get('io_delete_yes'), style: 'danger', cb: function() {
+				var ok:Bool = false;
+				try { FileSystem.deleteFile(full); ok = true; } catch (e:Dynamic) { FlxG.log.error('OptionsIOState: delete failed: ' + e); }
+				showHint(ok ? Language.get('io_backup_deleted') : Language.get('io_delete_failed'), ok ? C_ACCENT : C_DANGER);
+				showBackupList();
+			}}
+		]);
+		finalizeDialog(box, 230);
+	}
 
-		var backPressed:Bool = FlxG.keys.justPressed.ESCAPE || FlxG.keys.justPressed.BACKSPACE || controls.BACK || (touchPad != null && touchPad.buttonB != null && touchPad.buttonB.justPressed) || FlxG.gamepads.anyJustPressed(B);
-		if (backPressed)
+	function showBackupList():Void
+	{
+		var files:Array<{name:String, full:String}> = collectBackupFiles();
+
+		var listH:Float = Math.min(460, Math.max(120, files.length * 50 + 20));
+		var box:VBox = pushDialog(960, 120, Language.get('io_backup_list_title'), 'io-gold');
+		var scroll:ScrollView = new ScrollView();
+		scroll.addClass('io-scroll');
+		scroll.width = 910; scroll.height = listH; scroll.marginLeft = 24;
+		scroll.autoHideScrolls = false;
+		scroll.scrollMode = ScrollMode.INERTIAL;
+		var list:VBox = new VBox();
+		list.width = 860;
+		list.verticalSpacing = 6;
+		scroll.addComponent(list);
+
+		if (files.length == 0)
 		{
-			if (resultDialog != null) { removeResultDialog(); return; }
-			if (backupListDialog != null) { removeBackupListDialog(); return; }
-			if (confirmDialog != null) { removeConfirmDialog(); return; }
-			backToOptions();
-			return;
+			list.addComponent(makeLabel(Language.get('io_no_backups'), 'io-muted'));
 		}
+		else
+		{
+			for (entry in files)
+			{
+				var name:String = entry.name;
+				var full:String = entry.full;
+				var sizeStr:String = '';
+				try { sizeStr = Std.string(Math.round(FileSystem.stat(full).size / 1024)) + ' KB'; } catch (e:Dynamic) {}
+				var row:HBox = makeRowPanel();
+				row.addClass('io-row');
+				row.width = 860; row.height = 44;
+				row.paddingLeft = 14; row.paddingRight = 14;
+				row.horizontalSpacing = 10;
+			var lbl:Label = makeLabel(name + '  (' + sizeStr + ')');
+			lbl.percentWidth = 100;
+			lbl.verticalAlign = 'center';
+			row.addComponent(lbl);
+			var del:Button = makeButton(Language.get('io_delete'), 'danger', function() showDeleteConfirmDialog(full, name));
+			del.width = 70; del.height = 36;
+			del.verticalAlign = 'center';
+			// 阻止删除按钮的 CLICK 冒泡到整行，避免点删除同时触发载入备份
+			del.registerEvent(UIMouseEvent.CLICK, function(e) e.canceled = true);
+			row.addComponent(del);
+			// 整行可点：无论点在文字、空白处还是边框内都能载入；由 :hover/:down 提供高光
+			row.registerEvent(UIMouseEvent.CLICK, function(_) loadBackupFile(full));
+			list.addComponent(row);
+			}
+		}
+		box.addComponent(scroll);
+		makeDialogButtons(box, [
+			{label: Language.get('io_done'), style: '', cb: function() {}}
+		]);
+		finalizeDialog(box, 120);
 	}
 
 	function backToOptions():Void
 	{
-		if (resultDialog != null) removeResultDialog();
-		if (backupListDialog != null) removeBackupListDialog();
-		if (confirmDialog != null) { remove(confirmDialog); confirmDialog.destroy(); confirmDialog = null; }
-		removeTouchPad();
+		clearDialog();
+		clearUI();
 		ClientPrefs.saveSettings();
 		FlxG.switchState(new options.OptionsState());
 	}
 }
-
