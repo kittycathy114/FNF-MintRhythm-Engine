@@ -215,22 +215,27 @@ jobs:
       - name: Make IPA
         if: inputs.name == 'iOS'
         run: |
-          # macos-15-intel 上 Homebrew 已停止提供 Intel bottle，brew install ldid
-          # 会从源码编译 openssl@3 + ldid（历史 iOS job 40m24s，此步占很大比重，
-          # 且伴随 brew link 报错）。优先使用 ProcursusTeam 官方预编译的
-          # Intel macOS 二进制（2.8MB，秒级下载），失败才回退 brew。
+          # iOS 现在跑在 macos-15（ARM64），Homebrew 有 bottle 可直接 brew install ldid。
+          # 为避免 brew 偶发失败，仍优先按 runner 架构下载 ProcursusTeam 预编译二进制
+          # （2.5~2.8MB，秒级），失败再回退 brew。
           LDID="$RUNNER_TEMP/ldid"
+          case "$(uname -m)" in
+            arm64)   LDID_ASSET="ldid_macosx_arm64";   LDID_ARCH="arm64" ;;
+            x86_64)  LDID_ASSET="ldid_macosx_x86_64";  LDID_ARCH="x86_64" ;;
+            *)       LDID_ASSET=""; LDID_ARCH="" ;;
+          esac
           if command -v ldid >/dev/null 2>&1; then
             LDID="$(command -v ldid)"
-          elif curl -fsSL --retry 3 --max-time 120 \
+          elif [ -n "$LDID_ASSET" ] \
+              && curl -fsSL --retry 3 --max-time 120 \
               -o "$LDID" \
-              "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_macosx_x86_64" \
+              "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/$LDID_ASSET" \
               && chmod +x "$LDID" \
-              && file "$LDID" | grep -q 'Mach-O 64-bit executable x86_64'; then
+              && file "$LDID" | grep -q "Mach-O 64-bit executable $LDID_ARCH"; then
             echo "Using prebuilt ldid: $LDID"
           else
             rm -f "$LDID"
-            # brew link 会和 runner 预装 openssl@1.1 冲突，先解链再容错，最后硬校验。
+            # brew link 会和旧 runner 预装 openssl@1.1 冲突，先解链再容错，最后硬校验。
             brew unlink openssl@1.1 2>/dev/null || true
             brew install ldid || command -v ldid
             command -v ldid

@@ -137,19 +137,20 @@ jobs:
       artifactName: androidBuild
       artifactPath: export/release/android/bin/app/build/outputs/apk/release/*.apk
 
-  # iOS 编译不依赖主机架构，用 Intel runner 同样能产出 arm64 IPA，
-  # 还能避开 arm64 容量池。但 macOS x86_64 也在 macos-15-intel 池里，
-  # 两者同时抢会触发 GitHub 的 "job was not acquired by Runner of type hosted"
-  # （Release #49 实测 iOS 15m02s 因此失败）；故排在 macOS x86_64 之后错峰执行。
-  # 未勾选 macOS x86_64 时该 needs 为 skipped，不会阻塞 iOS。
+  # iOS 编译不依赖主机架构，arm64 runner 同样产出 arm64 IPA。
+  # Release #49 实测 macos-15-intel 池反复出现
+  # "The job was not acquired by Runner of type hosted"，iOS 重试多次都卡在排队，
+  # 而同一次运行的 macos-15（ARM64）已成功拿到 runner。
+  # 故把 iOS 迁回 macos-15，并排在 macOS ARM64 之后错峰，避免两个 job 同时抢 arm64 池。
+  # 未勾选 macOS ARM64 时该 needs 为 skipped，不会阻塞 iOS。
   build-ios:
     name: iOS
-    needs: [commit-info, build-macos-x64]
+    needs: [commit-info, build-macos-arm64]
     uses: ./.github/workflows/build.yml
     if: ${{ inputs.iOS }}
     with:
       name: iOS
-      os: macos-15-intel
+      os: macos-15
       setupCommand: sh ./setup/unix.sh
       buildArgs: "ios -final -nosign -D officialBuild"
       artifactName: iOSBuild

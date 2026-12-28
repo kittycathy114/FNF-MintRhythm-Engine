@@ -111,16 +111,16 @@ jobs:
       artifactName: androidBuild
       artifactPath: export/release/android/bin/app/build/outputs/apk/release/*.apk
 
-  # iOS 用 Intel runner 产出 arm64 IPA；与 macOS x86_64 同在 macos-15-intel 池，
-  # 错峰执行以降低 "job was not acquired by Runner of type hosted" 概率。
+  # iOS 不依赖主机架构，改用 macos-15（ARM64）避开反复抢不到 runner 的
+  # macos-15-intel 池；排在 macOS ARM64 之后错峰，避免两者同抢 arm64 池。
   build-ios:
     name: iOS
     if: ${{ inputs.iOS }}
-    needs: [build-macos-x64]
+    needs: [build-macos-arm64]
     uses: ./.github/workflows/build.yml
     with:
       name: iOS
-      os: macos-15-intel
+      os: macos-15
       setupCommand: sh ./setup/unix.sh
       buildArgs: "ios -nosign ${{ inputs.finalBuild && '-final -D officialBuild' || '' }}"
       artifactName: iOSBuild
