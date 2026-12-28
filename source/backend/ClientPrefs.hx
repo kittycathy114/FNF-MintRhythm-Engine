@@ -483,7 +483,7 @@ import sys.io.File;
 
 	// Simple Info Display (Leather风格) 设置
 	public var fpsLayer:String = "Stage"; // FPS计数器所在图层: "Stage" 或 "Game"
-	public var fpsStyle:String = "Psych"; // FPS计数器样式: "Psych" 或 "Simple"
+	public var fpsStyle:String = "Kathy"; // FPS计数器样式: "Kathy"(默认) / "Psych" / "Simple" / "V-Slice"
 	public var simpleInfoColor:FlxColor = 0x000000; // SimpleInfoDisplay 颜色
 	public var simpleInfoFontSize:Int = 12; // SimpleInfoDisplay 字体大小（_sans 用 12px，与 Leather 一致）
 	public var simpleInfoShowFPS:Bool = true; // SimpleInfoDisplay 显示FPS

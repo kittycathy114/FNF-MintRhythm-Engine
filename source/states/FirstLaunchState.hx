@@ -1,655 +1,662 @@
 package states;
 
-import flixel.FlxSubState;
-import flixel.ui.FlxButton;
-import flixel.text.FlxText;
-import flixel.util.FlxColor;
+import flixel.FlxG;
 import flixel.FlxSprite;
+import flixel.FlxState;
 import flixel.group.FlxSpriteGroup;
-import flixel.effects.FlxFlicker;
-import backend.Language;
+import flixel.text.FlxText;
+import flixel.tweens.FlxEase;
+import flixel.tweens.FlxTween;
+import flixel.ui.FlxButton;
+import flixel.util.FlxColor;
+import openfl.display.BitmapData;
+import openfl.display.Shape;
 import backend.ClientPrefs;
+import backend.Language;
+import backend.Paths;
 import Main;
 #if android
 import states.integrity.IntegrityWarningState;
 #end
-import flixel.tweens.FlxTween;
-import flixel.tweens.FlxEase;
-import flixel.FlxG;
-import flixel.util.FlxTimer;
-import openfl.display.BitmapData;
-import openfl.display.Shape;
 
+/**
+ * 首次启动设置向导（统一逻辑坐标版）。
+ *
+ * 设计约束：
+ * - 全部使用固定 1280x720 逻辑坐标，不做任何按屏幕尺寸二次缩放；
+ *   不同设备的画面比例完全一致，缩放交由引擎的 RenderScaleMode 统一处理。
+ * - 背景与卡片、按钮底图均为一次性烘焙的静态位图；update() 无逐帧计算，
+ *   仅保留 2 个低频 alpha 呼吸光效，适合低端设备。
+ * - 三页流程：语言选择 → 操作与存档指引 → 闪光效果警告。
+ * - 仅鼠标/触屏交互，所有文案来自语言包，字体统一走 Paths.font()。
+ */
 class FirstLaunchState extends MusicBeatState
 {
-    public static var leftState:Bool = false;
+	public static var leftState:Bool = false;
 
-    var currentPage:Int = 0;
-    var maxPages:Int = 2;
-    var languageButtons:FlxTypedGroup<FlxButton>;
-    var flashingButtons:FlxTypedGroup<FlxButton>;
-    var bg:FlxSprite;
-    var bgGradient:FlxSprite;
-    var titleText:FlxText;
-    var descText:FlxText;
-    
-    // 闪光效果精灵
-    var flashSprite:FlxSprite;
-    
-    // 反馈文本
-    var feedbackText:FlxText;
-    var feedbackTween:FlxTween;
-    
-    // 可用语言列表
-    var availableLanguages:Array<String> = ["en_us", "zh_cn", "zh_tw"];
-    var languageNames:Map<String, String> = [
-        "en_us" => "English",
-        "zh_cn" => "简体中文",
-        "zh_tw" => "繁體中文"
-    ];
-    var selectedLanguage:String = "en_us";
+	static inline var W:Int = 1280;
+	static inline var H:Int = 720;
 
-    var pageGroups:Array<FlxSpriteGroup>; // 存储每个页面的精灵组
-    var inTransition:Bool = false; // 防止在动画期间进行交互
-    
-    // 页面指示器
-    var pageIndicators:Array<FlxSprite>;
-    
-    // 装饰元素
-    var decorations:Array<FlxSprite>;
-    var decorationOrigins:Array<{x:Float, y:Float}>; // 存储装饰元素的原始位置
-    var decorationAngles:Array<Float>; // 存储装饰元素的当前角度
-    
-    // 屏幕尺寸相关的缩放因子
-    var screenScaleX:Float = 1.0;
-    var screenScaleY:Float = 1.0;
-    var baseWidth:Float = 1280; // 基准宽度
-    var baseHeight:Float = 720; // 基准高度
+	static inline var C_BG:Int = 0xFF12141A;
+	static inline var C_PANEL:Int = 0xFF202531;
+	static inline var C_ROW:Int = 0xFF252B38;
+	static inline var C_BORDER:Int = 0xFF3E4759;
+	static inline var C_ACCENT:Int = 0xFFD8B25C;
+	static inline var C_GOLD_TXT:Int = 0xFFE3C071;
+	static inline var C_TEXT:Int = 0xFFF2F5FA;
+	static inline var C_DARK_TEXT:Int = 0xFF12141A;
+	static inline var C_MUTED:Int = 0xFFAAB3C2;
+	static inline var C_GREEN:Int = 0xFF52AD70;
+	static inline var C_RED:Int = 0xFFC25C5C;
 
-    override function create()
-    {
-        super.create();
-        FlxG.mouse.visible = true;
-        
-        // 计算屏幕尺寸缩放因子
-        calculateScreenScale();
-        
-        pageGroups = [];
-        decorations = [];
-        pageIndicators = [];
-        decorationOrigins = [];
-        decorationAngles = [];
-        
-        // 创建渐变背景 - 使用OpenFL的Shape绘制
-        createGradientBackground();
-        
-        // 创建装饰元素（光点效果）
-        createDecorations();
+	var maxPages:Int = 3;
+	var currentPage:Int = 0;
+	var inTransition:Bool = false;
+	var font:String = '';
 
-        // 创建标题文本 - 基于屏幕尺寸
-        var titleFontSize = Std.int(40 * screenScaleY);
-        titleText = new FlxText(0, Std.int(80 * screenScaleY), FlxG.width, "", titleFontSize);
-        titleText.setFormat(Language.get('game_font'), titleFontSize, FlxColor.WHITE, CENTER, OUTLINE, 0xFF000000);
-        titleText.borderSize = Std.int(2 * screenScaleY);
-        titleText.alpha = 0;
-        add(titleText);
+	var availableLanguages:Array<String> = ['en_us', 'zh_cn', 'zh_tw'];
+	var languageNames:Map<String, String> = [
+		'en_us' => 'English',
+		'zh_cn' => '简体中文',
+		'zh_tw' => '繁體中文'
+	];
+	var selectedLanguage:String = 'en_us';
 
-        // 创建描述文本
-        var descFontSize = Std.int(20 * screenScaleY);
-        descText = new FlxText(
-            Std.int(50 * screenScaleX), 
-            Std.int(140 * screenScaleY), 
-            Std.int(FlxG.width - 100 * screenScaleX), 
-            "", 
-            descFontSize
-        );
-        descText.setFormat(Language.get('game_font'), descFontSize, 0xFFAAAAAA, CENTER, OUTLINE, 0xFF000000);
-        descText.borderSize = Std.int(1.5 * screenScaleY);
-        descText.alpha = 0;
-        add(descText);
+	var pageGroups:Array<FlxSpriteGroup> = [];
+	var langButtons:Array<FlxButton> = [];
+	var langKeys:Array<String> = [];
+	var selectionFrame:FlxSprite;
+	var guideTexts:Array<FlxText> = [];
+	var flashBody:FlxText;
 
-        // 创建反馈文本（初始隐藏）
-        var feedbackFontSize = Std.int(28 * screenScaleY);
-        feedbackText = new FlxText(0, 0, FlxG.width, "", feedbackFontSize);
-        feedbackText.setFormat(Language.get('game_font'), feedbackFontSize, FlxColor.WHITE, CENTER, OUTLINE, 0xFF000000);
-        feedbackText.borderSize = Std.int(2 * screenScaleY);
-        feedbackText.alpha = 0;
-        feedbackText.visible = false;
-        add(feedbackText);
+	var stepLabel:FlxText;
+	var titleText:FlxText;
+	var descText:FlxText;
+	var stepBars:Array<FlxSprite> = [];
+	var backBtn:FlxButton;
+	var nextBtn:FlxButton;
+	var yesBtn:FlxButton;
+	var noBtn:FlxButton;
+	var fadeOverlay:FlxSprite;
 
-        // 为每个页面创建一个精灵组
-        for (i in 0...maxPages) {
-            var group = new FlxSpriteGroup();
-            group.x = i * FlxG.width;
-            pageGroups.push(group);
-            add(group);
-        }
+	override function create()
+	{
+		super.create();
+		FlxG.mouse.visible = true;
+		font = getPixelFont();
 
-        // 创建各个按钮组
-        languageButtons = new FlxTypedGroup<FlxButton>();
-        flashingButtons = new FlxTypedGroup<FlxButton>();
-        
-        // 初始化所有页面内容
-        initializeAllPages();
-        
-        // 创建页面指示器
-        createPageIndicators();
-        
-        // 创建闪光效果精灵（初始隐藏）
-        flashSprite = new FlxSprite();
-        flashSprite.makeGraphic(FlxG.width, FlxG.height, FlxColor.WHITE);
-        flashSprite.alpha = 0;
-        add(flashSprite);
-        
-        // 设置默认语言
-        ClientPrefs.data.language = selectedLanguage;
-        Language.load();
-        
-        updateText();
-        
-        // 入场动画
-        startIntroAnimation();
-    }
-    
-    // 计算屏幕尺寸缩放因子
-    function calculateScreenScale() {
-        screenScaleX = FlxG.width / baseWidth;
-        screenScaleY = FlxG.height / baseHeight;
-        
-        // 限制缩放范围，避免太小或太大
-        screenScaleX = Math.max(0.7, Math.min(1.5, screenScaleX));
-        screenScaleY = Math.max(0.7, Math.min(1.5, screenScaleY));
-    }
-    
-    // 创建渐变背景 - 使用OpenFL的Shape
-    function createGradientBackground()
-    {
-        var shape = new Shape();
-        var matrix = new openfl.geom.Matrix();
-        matrix.createGradientBox(FlxG.width, FlxG.height, Math.PI / 2, 0, 0);
-        
-        var colors = [0xFF0A0A2E, 0xFF1A1A4A, 0xFF0A0A1A];
-        var alphas = [1.0, 1.0, 1.0];
-        var ratios = [0, 128, 255]; // 渐变停止点（0-255之间的整数）
-        
-        shape.graphics.beginGradientFill(
-            openfl.display.GradientType.LINEAR,
-            colors,
-            alphas,
-            ratios,
-            matrix
-        );
-        shape.graphics.drawRect(0, 0, FlxG.width, FlxG.height);
-        shape.graphics.endFill();
-        
-        var bitmapData = new BitmapData(FlxG.width, FlxG.height, true, 0x00000000);
-        bitmapData.draw(shape);
-        
-        bgGradient = new FlxSprite();
-        bgGradient.pixels = bitmapData;
-        add(bgGradient);
-        
-        bg = new FlxSprite().makeGraphic(FlxG.width, FlxG.height, 0x00000000);
-        bg.alpha = 0.3;
-        add(bg);
-    }
-    
-    // 创建装饰元素
-    function createDecorations()
-    {
-        var numDecorations = 8;
-        for (i in 0...numDecorations) {
-            var decoration = new FlxSprite();
-            var decorSize = Std.int(20 * Math.min(screenScaleX, screenScaleY));
-            decoration.makeGraphic(decorSize, decorSize, 0xFFFFFFFF);
-            decoration.alpha = 0;
-            var x = Math.random() * FlxG.width;
-            var y = Math.random() * FlxG.height;
-            decoration.x = x;
-            decoration.y = y;
-            decoration.color = [0xFF33FFFF, 0xFF33CCFF, 0xFF9999FF, 0xFF6666FF][Std.random(4)];
-            decorations.push(decoration);
-            decorationOrigins.push({x: x, y: y});
-            decorationAngles.push(Math.random() * Math.PI * 2);
-            add(decoration);
-        }
-    }
-    
-    // 创建页面指示器
-    function createPageIndicators()
-    {
-        var indicatorSize = Std.int(16 * Math.min(screenScaleX, screenScaleY));
-        var spacing = Std.int(40 * screenScaleX);
-        var startX = FlxG.width / 2 - (maxPages - 1) * spacing / 2;
-        
-        for (i in 0...maxPages) {
-            var indicator = new FlxSprite(startX + i * spacing, FlxG.height - Std.int(60 * screenScaleY));
-            indicator.makeGraphic(indicatorSize, indicatorSize, 0xFFFFFFFF);
-            indicator.alpha = 0.3;
-            pageIndicators.push(indicator);
-            add(indicator);
-        }
-        updatePageIndicators();
-    }
-    
-    // 更新页面指示器
-    function updatePageIndicators()
-    {
-        for (i in 0...pageIndicators.length) {
-            if (i == currentPage) {
-                pageIndicators[i].alpha = 1;
-                pageIndicators[i].scale.set(1.2, 1.2);
-            } else {
-                pageIndicators[i].alpha = 0.3;
-                pageIndicators[i].scale.set(1, 1);
-            }
-            pageIndicators[i].updateHitbox();
-        }
-    }
-    
-    // 入场动画
-    function startIntroAnimation()
-    {
-        // 标题淡入
-        FlxTween.tween(titleText, {alpha: 1}, 0.8, {ease: FlxEase.circOut});
-        FlxTween.tween(descText, {alpha: 1}, 0.8, {ease: FlxEase.circOut, startDelay: 0.2});
-        
-        // 装饰元素淡入
-        for (i in 0...decorations.length) {
-            var delay = i * 0.1;
-            FlxTween.tween(decorations[i], {alpha: 0.3}, 1.5, {
-                ease: FlxEase.circOut,
-                startDelay: delay
-            });
-        }
-    }
-    
-    override function update(elapsed:Float)
-    {
-        super.update(elapsed);
-        
-        // 更新装饰元素的漂浮动画
-        if (!inTransition) {
-            var radius = 25 * Math.min(screenScaleX, screenScaleY);
-            for (i in 0...decorations.length) {
-                decorationAngles[i] += elapsed * 0.5;
-                var origin = decorationOrigins[i];
-                decorations[i].x = origin.x + Math.cos(decorationAngles[i]) * radius;
-                decorations[i].y = origin.y + Math.sin(decorationAngles[i]) * radius;
-            }
-        }
-    }
+		// 临时隐藏 FPS 计数器，避免遮挡顶部进度条；用全局开关而非直接改 visible，
+		// 因为窗口缩放会调用 updateFPSCounterVisibility 重新覆盖可见性
+		Main.forceHideFPS = true;
+		Main.updateFPSCounterVisibility();
 
-    // 获取按钮缩放比例
-    private function getButtonScale():Float {
-        #if mobile
-        return Math.min(screenScaleX, screenScaleY) * 2.0;
-        #else
-        return Math.min(screenScaleX, screenScaleY);
-        #end
-    }
+		// 默认语言先于文本创建生效，保证首帧即为有效语言
+		ClientPrefs.data.language = selectedLanguage;
+		Language.load();
 
-    // 统一设置按钮大小 - 修复后的版本
-    private function setButtonDefaults(button:FlxButton, baseWidth:Int, baseHeight:Int) {
-        var scale = getButtonScale();
-        var finalWidth = Std.int(baseWidth * scale);
-        var finalHeight = Std.int(baseHeight * scale);
-        
-        // 创建自定义按钮图形
-        var shape = new Shape();
-        var radius = finalHeight * 0.2; // 圆角半径
-        
-        // 绘制圆角矩形背景
-        shape.graphics.beginFill(0xFFFFFFFF);
-        shape.graphics.drawRoundRect(0, 0, finalWidth, finalHeight, radius, radius);
-        shape.graphics.endFill();
-        
-        // 创建按钮的图形数据
-        var bitmapData = new BitmapData(finalWidth, finalHeight, true, 0xFFFFFFFF);
-        bitmapData.draw(shape);
-        
-        // 设置按钮的图形
-        button.loadGraphic(bitmapData);
-        button.scale.set(1, 1);
-        button.updateHitbox();
-        
-        // 设置按钮颜色和透明度
-        button.color = 0xFF1A1A3E;
-        button.alpha = 0.9;
-        
-        formatButtonText(button);
-    }
-    
-    function initializeAllPages() 
-    {
-        // 初始化语言选择页面
-        var baseButtonWidth = 320;
-        var baseButtonHeight = 50;
-        var scale = getButtonScale();
-        var yPos = Std.int(220 * screenScaleY);
-        var spacing = Std.int(70 * screenScaleY);
+		buildStaticBackground();
+		buildContentPanel();
 
-        for (lang in availableLanguages) {
-            var button = new FlxButton(0, yPos, languageNames[lang], function() {
-                if (inTransition) return;
-                
-                selectedLanguage = lang;
-                
-                // 立即保存并加载语言设置
-                ClientPrefs.data.language = selectedLanguage;
-                Language.load();
-                
-                // 更新按钮状态和文本内容
-                updateLanguageButtons();
-                updateText();
-                
-                // 播放按钮点击音效
-                FlxG.sound.play(Paths.sound('scrollMenu'), 0.5);
-                
-                // 显示语言设置成功的反馈
-                showLanguageFeedback();
-            });
-            setButtonDefaults(button, baseButtonWidth, baseButtonHeight);
-            button.x = (FlxG.width - button.width) / 2;
-            button.alpha = 0.85;
-            languageButtons.add(button);
-            pageGroups[0].add(button);
-            yPos = yPos + spacing;
-        }
-        updateLanguageButtons();
+		for (i in 0...maxPages)
+		{
+			var group = new FlxSpriteGroup();
+			group.x = i * W;
+			pageGroups.push(group);
+			add(group);
+		}
 
-        // 初始化闪光设置页面
-        var baseButtonWidth = 280;
-        var baseButtonHeight = 55;
-        var scale = getButtonScale();
-        var spacingFromCenter = Std.int(50 * screenScaleX); // 按钮距离中心的间距
-        var buttonY = FlxG.height / 2 + Std.int(80 * screenScaleY); // 按钮在下方
-        
-        // 计算按钮实际宽度
-        var actualButtonWidth = Std.int(baseButtonWidth * scale);
-        
-        var yesButton = new FlxButton(
-            FlxG.width / 2 - actualButtonWidth - spacingFromCenter, // 左侧按钮
-            buttonY,
-            Language.get("firstlaunch_yes"),
-            function() {
-                if (inTransition) return;
-                
-                ClientPrefs.data.flashing = true;
-                FlxG.sound.play(Paths.sound('confirmMenu'), 0.5);
-                
-                // 屏幕闪光效果（使用quadOut缓动渐隐）
-                flashSprite.alpha = 1;
-                FlxTween.tween(flashSprite, {alpha: 0}, 0.3, {ease: FlxEase.quadOut});
-                
-                saveAndExit();
-            }
-        );
-        setButtonDefaults(yesButton, baseButtonWidth, baseButtonHeight);
-        yesButton.color = 0xFF2ECC71; // 绿色
-        yesButton.alpha = 0.9;
-        
-        var noButton = new FlxButton(
-            FlxG.width / 2 + spacingFromCenter, // 右侧按钮
-            buttonY,
-            Language.get("firstlaunch_no"),
-            function() {
-                if (inTransition) return;
-                
-                ClientPrefs.data.flashing = false;
-                FlxG.sound.play(Paths.sound('confirmMenu'), 0.5);
-                saveAndExit();
-            }
-        );
-        setButtonDefaults(noButton, baseButtonWidth, baseButtonHeight);
-        noButton.color = 0xFFE74C3C; // 红色
-        noButton.alpha = 0.9;
-        
-        flashingButtons.add(yesButton);
-        flashingButtons.add(noButton);
-        pageGroups[1].add(yesButton);
-        pageGroups[1].add(noButton);
-    }
+		buildLanguagePage(pageGroups[0]);
+		buildGuidePage(pageGroups[1]);
+		buildFlashPage(pageGroups[2]);
+		// 前景遮罩放在页面组之后：翻页时滑出卡片的内容会被卡片边框与背景盖住
+		buildForegroundMask();
+		buildHeader();
+		buildNavButtons();
 
-    // 显示语言设置成功的反馈动画
-    function showLanguageFeedback()
-    {
-        inTransition = true;
-        
-        // 禁用所有按钮
-        for (button in languageButtons) {
-            button.active = false;
-            button.alpha = 0.4;
-        }
-        
-        // 设置反馈文本
-        var feedbackMsg = "✓ " + languageNames[selectedLanguage];
-        feedbackText.text = feedbackMsg;
-        feedbackText.font = Paths.font(Language.get('game_font'));
-        var feedbackFontSize = Std.int(32 * screenScaleY);
-        feedbackText.size = feedbackFontSize;
-        feedbackText.color = 0xFF2ECC71;
-        feedbackText.updateHitbox();
-        
-        // 初始位置和状态
-        feedbackText.x = 0;
-        feedbackText.y = FlxG.height / 2 - feedbackText.height / 2;
-        feedbackText.alpha = 0;
-        feedbackText.scale.set(0.5, 0.5);
-        feedbackText.visible = true;
-        
-        // 播放成功音效
-        FlxG.sound.play(Paths.sound('confirmMenu'), 0.5);
-        
-        // 缩放+渐显动画
-        FlxTween.tween(feedbackText.scale, {x: 1, y: 1}, 0.4, {ease: FlxEase.backOut});
-        FlxTween.tween(feedbackText, {alpha: 1}, 0.4, {
-            ease: FlxEase.quadOut,
-            onComplete: function(twn:FlxTween) {
-                // 停留0.8秒
-                new FlxTimer().start(0.8, function(tmr:FlxTimer) {
-                    // 缩小+渐隐
-                    FlxTween.tween(feedbackText.scale, {x: 0.8, y: 0.8}, 0.3, {ease: FlxEase.backIn});
-                    feedbackTween = FlxTween.tween(feedbackText, {
-                        y: feedbackText.y - 80 * screenScaleY,
-                        alpha: 0
-                    }, 0.3, {
-                        ease: FlxEase.quadIn,
-                        onComplete: function(twn:FlxTween) {
-                            feedbackText.visible = false;
-                            feedbackText.scale.set(1, 1);
-                            goToNextPage();
-                        }
-                    });
-                });
-            }
-        });
-    }
+		fadeOverlay = new FlxSprite().makeGraphic(W, H, FlxColor.BLACK);
+		fadeOverlay.alpha = 0;
+		fadeOverlay.scrollFactor.set();
+		add(fadeOverlay);
 
-    // 统一设置按钮文本格式
-    function formatButtonText(button:FlxButton) {
-        var scale = getButtonScale();
-        var fontSize = Std.int(26 * scale);
-        
-        button.label.setFormat(
-            Paths.font(Language.get('game_font')),
-            fontSize,
-            FlxColor.WHITE,
-            CENTER,
-            OUTLINE,
-            0xFF000000
-        );
-        button.label.borderSize = Std.int(2 * scale);
-        button.label.fieldWidth = Std.int(button.width);
-        button.label.alignment = CENTER;
-        centerButtonText(button);
-    }
+		updateText();
+		updateNavButtons();
+		startIntroAnimation();
+	}
 
-    // 居中按钮文本
-    function centerButtonText(button:FlxButton) {
-        button.label.fieldWidth = Std.int(button.width);
-        button.label.x = 0;
-        button.label.y = (button.height - button.label.height) / 2;
-    }
+	override function destroy()
+	{
+		// 离开首次启动界面后恢复 FPS 计数器（是否显示仍由 showFPS 设置决定）
+		Main.forceHideFPS = false;
+		Main.updateFPSCounterVisibility();
+		super.destroy();
+	}
 
-    function goToNextPage()
-    {
-        if (currentPage < maxPages - 1) {
-            currentPage++;
-            inTransition = true;
-            
-            // 更新页面指示器
-            updatePageIndicators();
-            
-            // 页面切换动画
-            for (i in 0...pageGroups.length) {
-                var group = pageGroups[i];
-                FlxTween.tween(group, {
-                    x: (i - currentPage) * FlxG.width
-                }, 0.8, {
-                    ease: FlxEase.circInOut,
-                    onComplete: function(twn:FlxTween) {
-                        inTransition = false;
-                    }
-                });
-            }
-            
-            // 标题和描述文本的淡入淡出
-            FlxTween.tween(titleText, {alpha: 0}, 0.2, {
-                onComplete: function(twn:FlxTween) {
-                    updateText();
-                    FlxTween.tween(titleText, {alpha: 1}, 0.4, {ease: FlxEase.circOut});
-                    FlxTween.tween(descText, {alpha: 1}, 0.4, {ease: FlxEase.circOut});
-                }
-            });
-            FlxTween.tween(descText, {alpha: 0}, 0.2);
-        }
-    }
+	/**
+	 * 首次启动界面专用点阵字体：Fusion Pixel 12px（unitsPerEm=1200，1 设计像素=100 单位）。
+	 * 字号统一使用 24(2x) / 36(3x)，配合 antialiasing=false 保证每个点阵像素整数倍落点，
+	 * 从字形源头杜绝 TTF 灰度抗锯齿；不影响 Language.get('game_font') 的全局设置。
+	 */
+	function getPixelFont():String
+	{
+		var variant:String = switch (selectedLanguage)
+		{
+			case 'zh_cn': 'zh_hans';
+			case 'zh_tw': 'zh_hant';
+			default: 'latin';
+		};
+		return Paths.font('fusion-pixel/12/fusion-pixel-12px-monospaced-$variant.ttf');
+	}
 
-    function updateLanguageButtons()
-    {
-        for (button in languageButtons) {
-            // 重置所有按钮样式
-            button.color = 0xFF1A1A3E;
-            button.alpha = 0.85;
-            button.label.color = FlxColor.WHITE;
-            button.label.borderColor = 0xFF000000;
-            
-            // 高亮显示选中按钮
-            if (button.text == languageNames[selectedLanguage]) {
-                // 选中的按钮更明亮
-                button.color = 0xFF3498DB; // 亮蓝色
-                button.alpha = 1;
-                
-                // 添加发光效果
-                button.label.color = FlxColor.WHITE;
-                var scale = getButtonScale();
-                button.label.borderSize = Std.int(3 * scale);
-                
-                // 缩放动画
-                FlxTween.tween(button.scale, {x: 1.05, y: 1.05}, 0.2, {ease: FlxEase.backOut});
-                button.updateHitbox();
-            } else {
-                var scale = getButtonScale();
-                button.label.borderSize = Std.int(2 * scale);
-                button.scale.set(1, 1);
-                button.updateHitbox();
-            }
-        }
-    }
+	function applyPixelFont():Void
+	{
+		stepLabel.font = font;
+		titleText.font = font;
+		descText.font = font;
+		flashBody.font = font;
+		for (t in guideTexts) t.font = font;
+		for (b in langButtons) b.label.font = font;
+		yesBtn.label.font = font;
+		noBtn.label.font = font;
+		backBtn.label.font = font;
+		nextBtn.label.font = font;
+		centerButtonLabel(yesBtn, yesBtn.height);
+		centerButtonLabel(noBtn, noBtn.height);
+		centerButtonLabel(backBtn, backBtn.height);
+		centerButtonLabel(nextBtn, nextBtn.height);
+	}
 
-    function saveAndExit()
-    {
-        inTransition = true;
-        
-        // 保存语言设置
-        ClientPrefs.data.language = selectedLanguage;
-        
-        // 保存所有设置
-        ClientPrefs.saveSettings();
-        
-        leftState = true;
-        // 淡出动画由本状态自己播放；目标状态的淡入交给 MusicBeatState.create()
-        FlxTransitionableState.skipNextTransIn = false;
-        FlxTransitionableState.skipNextTransOut = false;
-        
-        // 加载语言
-        Language.load();
-        
-        // 淡出所有元素（慢速渐隐）
-        var fadeDuration = 1.5;
-        FlxTween.tween(bg, {alpha: 0}, fadeDuration, {ease: FlxEase.quadIn});
-        FlxTween.tween(bgGradient, {alpha: 0}, fadeDuration, {ease: FlxEase.quadIn});
-        FlxTween.tween(titleText, {alpha: 0}, fadeDuration * 0.6, {ease: FlxEase.quadIn});
-        FlxTween.tween(descText, {alpha: 0}, fadeDuration * 0.6, {ease: FlxEase.quadIn});
-        
-        for (group in pageGroups) {
-            FlxTween.tween(group, {alpha: 0}, fadeDuration * 0.8, {ease: FlxEase.quadIn});
-        }
-        
-        for (indicator in pageIndicators) {
-            FlxTween.tween(indicator, {alpha: 0}, fadeDuration * 0.5, {ease: FlxEase.quadIn});
-        }
-        
-        for (decor in decorations) {
-            FlxTween.tween(decor, {alpha: 0}, fadeDuration, {ease: FlxEase.quadIn});
-        }
-        
-        // 渐隐闪光效果精灵
-        FlxTween.tween(flashSprite, {alpha: 0}, fadeDuration * 0.5, {ease: FlxEase.quadIn});
-        
-        // 首次设置保存完、语言已加载：先按保存的 splashMode 算出真正的目标状态，
-        // 完整性提示插在它前面；提示确认后再进入 logo / splash。
-        var target:flixel.FlxState = Main.createPostFirstLaunchState();
-        new FlxTimer().start(fadeDuration, function(tmr:FlxTimer) {
-            #if android
-            if (IntegrityWarningState.showAfterFirstLaunch)
-            {
-                IntegrityWarningState.showAfterFirstLaunch = false;
-                IntegrityWarningState.pendingState = target;
-                FlxTransitionableState.skipNextTransIn = false;
-                FlxTransitionableState.skipNextTransOut = false;
-                MusicBeatState.switchState(new IntegrityWarningState(null));
-                return;
-            }
-            #end
-            // 本状态已自行淡出，这里直接切；目标状态仍会走标准淡入
-            FlxG.switchState(target);
-        });
-    }
+	/** 一次性烘焙静态背景（同时供前景遮罩复用，保证卡片外像素完全一致） */
+	function createBackgroundBmp():BitmapData
+	{
+		var shape = new Shape();
+		var matrix = new openfl.geom.Matrix();
+		matrix.createGradientBox(W, H, Math.PI / 2, 0, 0);
+		shape.graphics.beginGradientFill(
+			openfl.display.GradientType.LINEAR,
+			[0xFF12141A, 0xFF1E2534, 0xFF12141A],
+			[1.0, 1.0, 1.0],
+			[0, 128, 255],
+			matrix
+		);
+		shape.graphics.drawRect(0, 0, W, H);
+		shape.graphics.endFill();
 
-    function updateText() {
-        switch (currentPage) {
-            case 0:
-                titleText.text = Language.get("firstlaunch_select");
-                descText.text = "请选择您的首选语言\nPlease select your preferred language";
-            case 1:
-                titleText.text = "⚠️ 闪光效果警告";
-                descText.text = Language.get("firstlaunch_warning") + "\n\n" + 
-                               Language.get("flashing_warning_text");
-            default:
-                titleText.text = "";
-                descText.text = "";
-        }
+		// 斜向柔和微光，纯静态、低透明度
+		var diag = new openfl.geom.Matrix();
+		diag.createGradientBox(W, H, Math.PI / 5, 0, 0);
+		shape.graphics.beginGradientFill(
+			openfl.display.GradientType.LINEAR,
+			[0xFFD8B25C, 0xFF3E5C8A],
+			[0.06, 0.0],
+			[0, 255],
+			diag
+		);
+		shape.graphics.drawRect(0, 0, W, H);
+		shape.graphics.endFill();
 
-        titleText.font = Paths.font(Language.get('game_font'));
-        descText.font = Paths.font(Language.get('game_font'));
-        titleText.updateHitbox();
-        descText.updateHitbox();
-        titleText.screenCenter(X);
-        descText.screenCenter(X);
+		// 细网格 + 对角细线，增加层次但不抢文字
+		shape.graphics.lineStyle(1, 0xFF2A3140, 0.18);
+		for (x in 0...Std.int(W / 80) + 1)
+		{
+			shape.graphics.moveTo(x * 80, 0);
+			shape.graphics.lineTo(x * 80, H);
+		}
+		for (y in 0...Std.int(H / 80) + 1)
+		{
+			shape.graphics.moveTo(0, y * 80);
+			shape.graphics.lineTo(W, y * 80);
+		}
+		shape.graphics.lineStyle(1, 0xFF384256, 0.35);
+		for (i in 0...6)
+		{
+			var offset = i * 260 - 200;
+			shape.graphics.moveTo(offset, 0);
+			shape.graphics.lineTo(offset + 360, H);
+		}
 
-        // 更新闪光设置按钮
-        if (currentPage == 1) {
-            var buttons = flashingButtons.members;
-            if(buttons.length >= 2) {
-                buttons[0].label.text = Language.get("firstlaunch_yes");
-                buttons[1].label.text = Language.get("firstlaunch_no");
-                
-                for(button in buttons) {
-                    formatButtonText(button);
-                }
-            }
-        }
-    }
+		// 大圆弧装饰（确定性坐标，无随机调用）
+		shape.graphics.lineStyle(1, C_ACCENT, 0.10);
+		shape.graphics.drawCircle(120, 680, 260);
+		shape.graphics.lineStyle(1, 0xFF5C7FB8, 0.10);
+		shape.graphics.drawCircle(W - 90, 80, 220);
+
+		// 四角金色角标
+		shape.graphics.lineStyle(2, C_ACCENT, 0.32);
+		shape.graphics.moveTo(24, 64); shape.graphics.lineTo(24, 24); shape.graphics.lineTo(64, 24);
+		shape.graphics.moveTo(W - 64, 24); shape.graphics.lineTo(W - 24, 24); shape.graphics.lineTo(W - 24, 64);
+		shape.graphics.moveTo(24, H - 64); shape.graphics.lineTo(24, H - 24); shape.graphics.lineTo(64, H - 24);
+		shape.graphics.moveTo(W - 64, H - 24); shape.graphics.lineTo(W - 24, H - 24); shape.graphics.lineTo(W - 24, H - 64);
+
+		// 少量菱形点缀
+		shape.graphics.beginFill(C_ACCENT, 0.18);
+		for (pt in [[180, 120], [1110, 140], [220, 640], [1080, 660]])
+		{
+			var px = pt[0];
+			var py = pt[1];
+			shape.graphics.moveTo(px, py - 4);
+			shape.graphics.lineTo(px + 4, py);
+			shape.graphics.lineTo(px, py + 4);
+			shape.graphics.lineTo(px - 4, py);
+			shape.graphics.lineTo(px, py - 4);
+		}
+		shape.graphics.endFill();
+
+		var bmp = new BitmapData(W, H, true, 0x00000000);
+		bmp.draw(shape);
+		return bmp;
+	}
+
+	function buildStaticBackground():Void
+	{
+		var bg = new FlxSprite();
+		bg.pixels = createBackgroundBmp();
+		bg.scrollFactor.set();
+		add(bg);
+
+		// 2 个低频呼吸光效：仅位置固定、alpha 由 tween 驱动，不进入 update 循环
+		for (i in 0...2)
+		{
+			var glow = makeGlow(260, i == 0 ? C_ACCENT : 0xFF3E5C8A);
+			glow.x = (i == 0) ? -60 : W - 200;
+			glow.y = (i == 0) ? H - 280 : 20;
+			glow.alpha = 0.09;
+			add(glow);
+			FlxTween.tween(glow, {alpha: 0.18}, 5.0 + i * 2.0, {
+				type: FlxTween.PINGPONG,
+				ease: FlxEase.sineInOut
+			});
+		}
+	}
+
+	/** 卡片前景遮罩：卡片外复刻背景，卡片内镂空并叠上边框，翻页文本不会越出边框 */
+	function buildForegroundMask():Void
+	{
+		var bmp = createBackgroundBmp();
+		bmp.fillRect(new openfl.geom.Rectangle(60, 184, 1160, 400), 0x00000000);
+
+		var border = new Shape();
+		border.graphics.lineStyle(1, C_BORDER);
+		border.graphics.drawRoundRect(60, 184, 1160, 400, 8, 8);
+		border.graphics.beginFill(C_ACCENT);
+		border.graphics.drawRect(61, 185, 1158, 3);
+		border.graphics.endFill();
+		bmp.draw(border);
+
+		var mask = new FlxSprite();
+		mask.pixels = bmp;
+		mask.scrollFactor.set();
+		add(mask);
+	}
+
+	function makeGlow(size:Int, tint:Int):FlxSprite
+	{
+		var sprite = new FlxSprite().makeGraphic(size, size, 0x00000000);
+		sprite.pixels = createRadialBmp(size, tint);
+		sprite.scrollFactor.set();
+		return sprite;
+	}
+
+	function createRadialBmp(size:Int, tint:Int):BitmapData
+	{
+		var bmp = new BitmapData(size, size, true, 0x00000000);
+		var r = size / 2;
+		var matrix = new openfl.geom.Matrix();
+		matrix.createGradientBox(size, size, 0, 0, 0);
+		var shape = new Shape();
+		shape.graphics.beginGradientFill(
+			openfl.display.GradientType.RADIAL,
+			[tint, tint],
+			[0.55, 0.0],
+			[0, 255],
+			matrix
+		);
+		shape.graphics.drawCircle(r, r, r);
+		shape.graphics.endFill();
+		bmp.draw(shape);
+		return bmp;
+	}
+
+	function buildHeader():Void
+	{
+		stepLabel = new FlxText(60, 32, 200, '', 24);
+		stepLabel.setFormat(font, 24, C_GOLD_TXT, LEFT, OUTLINE, FlxColor.BLACK);
+		stepLabel.borderSize = 1;
+		stepLabel.antialiasing = false;
+		add(stepLabel);
+
+		for (i in 0...maxPages)
+		{
+			var bar = new FlxSprite(1040 + i * 62, 44).makeGraphic(48, 4, C_ACCENT);
+			bar.scrollFactor.set();
+			stepBars.push(bar);
+			add(bar);
+		}
+
+		titleText = new FlxText(60, 76, W - 120, '', 36);
+		titleText.setFormat(font, 36, C_TEXT, LEFT, OUTLINE, FlxColor.BLACK);
+		titleText.borderSize = 2;
+		titleText.antialiasing = false;
+		add(titleText);
+
+		descText = new FlxText(60, 132, W - 120, '', 24);
+		descText.setFormat(font, 24, C_MUTED, LEFT, OUTLINE, FlxColor.BLACK);
+		descText.borderSize = 1;
+		descText.antialiasing = false;
+		add(descText);
+	}
+
+	/** 三页共用的内容卡片，只烘焙一次 */
+	function buildContentPanel():Void
+	{
+		var shape = new Shape();
+		shape.graphics.lineStyle(1, C_BORDER);
+		shape.graphics.beginFill(C_PANEL);
+		shape.graphics.drawRoundRect(0, 0, 1160, 400, 8, 8);
+		shape.graphics.endFill();
+		shape.graphics.beginFill(C_ACCENT);
+		shape.graphics.drawRect(1, 1, 1158, 3);
+		shape.graphics.endFill();
+
+		var bmp = new BitmapData(1160, 400, true, 0x00000000);
+		bmp.draw(shape);
+		var panel = new FlxSprite(60, 184);
+		panel.pixels = bmp;
+		panel.scrollFactor.set();
+		add(panel);
+	}
+
+	function buildLanguagePage(group:FlxSpriteGroup):Void
+	{
+		var btnW = 420;
+		var btnH = 56;
+		var startY = 248;
+		var gap = 76;
+
+		// 选中态金色描边：只画一次，切换语言时仅移动位置，零分配
+		var frameShape = new Shape();
+		frameShape.graphics.lineStyle(2, C_ACCENT);
+		frameShape.graphics.drawRoundRect(1, 1, btnW + 2, btnH + 2, 9, 9);
+		var frameBmp = new BitmapData(btnW + 4, btnH + 4, true, 0x00000000);
+		frameBmp.draw(frameShape);
+		selectionFrame = new FlxSprite();
+		selectionFrame.pixels = frameBmp;
+		selectionFrame.scrollFactor.set();
+		group.add(selectionFrame);
+
+		for (i in 0...availableLanguages.length)
+		{
+			var lang = availableLanguages[i];
+			var btn = makeBtn((W - btnW) / 2, startY + i * gap, btnW, btnH, languageNames[lang], C_ROW, C_BORDER, C_TEXT, function() {
+				if (inTransition) return;
+				selectedLanguage = lang;
+				ClientPrefs.data.language = lang;
+				Language.load();
+				font = getPixelFont();
+				applyPixelFont();
+				updateLanguageButtons();
+				updateText();
+				FlxG.sound.play(Paths.sound('scrollMenu'), 0.5);
+			});
+			langButtons.push(btn);
+			langKeys.push(lang);
+			group.add(btn);
+		}
+	}
+
+	function buildGuidePage(group:FlxSpriteGroup):Void
+	{
+		var keys = ['firstlaunch_guide_1', 'firstlaunch_guide_2', 'firstlaunch_guide_3', 'firstlaunch_guide_4'];
+		for (i in 0...keys.length)
+		{
+			var y = 214 + i * 88;
+			var bullet = new FlxSprite(100, y + 12).makeGraphic(8, 8, C_ACCENT);
+			bullet.scrollFactor.set();
+			group.add(bullet);
+
+			var line = new FlxText(124, y, 1060, '', 24);
+			line.setFormat(font, 24, C_TEXT, LEFT, OUTLINE, FlxColor.BLACK);
+			line.borderSize = 1;
+			line.wordWrap = true;
+			line.antialiasing = false;
+			guideTexts.push(line);
+			group.add(line);
+		}
+	}
+
+	function buildFlashPage(group:FlxSpriteGroup):Void
+	{
+		flashBody = new FlxText(120, 232, 1040, '', 24);
+		flashBody.setFormat(font, 24, C_TEXT, CENTER, OUTLINE, FlxColor.BLACK);
+		flashBody.borderSize = 1.5;
+		flashBody.wordWrap = true;
+		flashBody.antialiasing = false;
+		group.add(flashBody);
+
+		var btnW = 260;
+		var btnH = 56;
+		var btnY = 430;
+		yesBtn = makeBtn(640 - 20 - btnW, btnY, btnW, btnH, Language.get('firstlaunch_yes'), C_GREEN, 0xFF62BD80, FlxColor.WHITE, function() {
+			if (inTransition) return;
+			ClientPrefs.data.flashing = true;
+			FlxG.sound.play(Paths.sound('confirmMenu'), 0.5);
+			saveAndExit();
+		});
+		noBtn = makeBtn(640 + 20, btnY, btnW, btnH, Language.get('firstlaunch_no'), C_RED, 0xFFD16B6B, FlxColor.WHITE, function() {
+			if (inTransition) return;
+			ClientPrefs.data.flashing = false;
+			FlxG.sound.play(Paths.sound('confirmMenu'), 0.5);
+			saveAndExit();
+		});
+		group.add(yesBtn);
+		group.add(noBtn);
+	}
+
+	function buildNavButtons():Void
+	{
+		backBtn = makeBtn(60, 620, 180, 48, Language.get('firstlaunch_back'), C_ROW, C_BORDER, C_TEXT, function() {
+			if (inTransition || currentPage <= 0) return;
+			FlxG.sound.play(Paths.sound('cancelMenu'), 0.45);
+			goToPage(currentPage - 1);
+		});
+		nextBtn = makeBtn(1040, 620, 180, 48, Language.get('firstlaunch_next'), C_ACCENT, C_ACCENT, C_DARK_TEXT, function() {
+			if (inTransition || currentPage >= maxPages - 1) return;
+			FlxG.sound.play(Paths.sound('scrollMenu'), 0.5);
+			goToPage(currentPage + 1);
+		});
+		add(backBtn);
+		add(nextBtn);
+	}
+
+	function makeBtn(x:Float, y:Float, w:Int, h:Int, label:String, fill:Int, border:Int, textColor:Int, cb:Void->Void):FlxButton
+	{
+		var shape = new Shape();
+		shape.graphics.lineStyle(1, border);
+		shape.graphics.beginFill(fill);
+		shape.graphics.drawRoundRect(0, 0, w, h, 8, 8);
+		shape.graphics.endFill();
+		var bmp = new BitmapData(w, h, true, 0x00000000);
+		bmp.draw(shape);
+
+		var btn = new FlxButton(x, y, label, cb);
+		btn.loadGraphic(bmp);
+		// 深色字在浅金底上去掉黑描边，避免糊成一团；浅色字保留描边增强可读性
+		var darkText = (textColor == C_DARK_TEXT);
+		btn.label.setFormat(font, 24, textColor, CENTER, darkText ? NONE : OUTLINE, FlxColor.BLACK);
+		btn.label.borderSize = darkText ? 0 : 1;
+		btn.label.fieldWidth = w;
+		btn.label.alignment = CENTER;
+		// 仅本界面文字关闭抗锯齿，不跟随 ClientPrefs.data.antialiasing 全局设置
+		btn.label.antialiasing = false;
+		// FlxButton 默认 NORMAL 态标签只有 0.8 透明度，改为全不透明
+		btn.labelAlphas = [1, 1, 0.9, 0.5];
+		centerButtonLabel(btn, h);
+		return btn;
+	}
+
+	/** FlxButton 每帧/状态变化都会用 labelOffsets 重置 label.y，必须改 offsets 才能真正垂直居中 */
+	function centerButtonLabel(btn:FlxButton, h:Float):Void
+	{
+		btn.label.drawFrame(true);
+		var offsetY:Float = (h - btn.label.height) / 2;
+		for (off in btn.labelOffsets)
+			off.y = offsetY;
+		btn.label.y = btn.y + offsetY;
+	}
+
+	/**
+	 * 真正关闭文字的抗锯齿：TTF 字形在 OpenFL 光栅化时已带灰度软边，
+	 * 仅设 antialiasing=false 只能关闭纹理采样双线性插值，边缘仍糊。
+	 * 这里在文案生成后把 alpha 二值化（>=128 保留，否则透明），彻底硬化边缘。
+	 * 只在文案变化时调用，不进入 update 循环。
+	 */
+	function crispText(txt:FlxText):Void
+	{
+		if (txt == null) return;
+		txt.antialiasing = false;
+		txt.drawFrame(true);
+		var bmp:BitmapData = txt.graphic.bitmap;
+		if (bmp == null) return;
+		for (y in 0...bmp.height)
+		{
+			for (x in 0...bmp.width)
+			{
+				var c:Int = bmp.getPixel32(x, y);
+				var a:Int = (c >>> 24) & 0xFF;
+				if (a > 0 && a < 255)
+					bmp.setPixel32(x, y, ((a >= 128 ? 0xFF : 0x00) << 24) | (c & 0x00FFFFFF));
+			}
+		}
+	}
+
+	function updateLanguageButtons():Void
+	{
+		for (i in 0...langButtons.length)
+		{
+			var isSelected = (langKeys[i] == selectedLanguage);
+			langButtons[i].label.color = isSelected ? C_GOLD_TXT : C_TEXT;
+			if (isSelected)
+			{
+				selectionFrame.x = langButtons[i].x - 2;
+				selectionFrame.y = langButtons[i].y - 2;
+			}
+		}
+	}
+
+	function updateNavButtons():Void
+	{
+		backBtn.visible = (currentPage > 0);
+		backBtn.active = (currentPage > 0);
+		nextBtn.visible = (currentPage < maxPages - 1);
+		nextBtn.active = (currentPage < maxPages - 1);
+	}
+
+	function updateText():Void
+	{
+		stepLabel.text = (currentPage + 1) + ' / ' + maxPages;
+		for (i in 0...stepBars.length)
+			stepBars[i].alpha = (i == currentPage) ? 1.0 : (i < currentPage ? 0.55 : 0.2);
+
+		switch (currentPage)
+		{
+			case 0:
+				titleText.text = Language.get('firstlaunch_select');
+				descText.text = Language.get('firstlaunch_select_desc');
+			case 1:
+				titleText.text = Language.get('firstlaunch_guide_title');
+				descText.text = '';
+			case 2:
+				titleText.text = Language.get('firstlaunch_flash_title');
+				descText.text = '';
+		}
+
+		var guideKeys = ['firstlaunch_guide_1', 'firstlaunch_guide_2', 'firstlaunch_guide_3', 'firstlaunch_guide_4'];
+		for (i in 0...guideTexts.length)
+			guideTexts[i].text = Language.get(guideKeys[i]);
+
+		flashBody.text = Language.get('firstlaunch_flash_body');
+		yesBtn.label.text = Language.get('firstlaunch_yes');
+		noBtn.label.text = Language.get('firstlaunch_no');
+		backBtn.label.text = Language.get('firstlaunch_back');
+		nextBtn.label.text = Language.get('firstlaunch_next');
+		centerButtonLabel(yesBtn, yesBtn.height);
+		centerButtonLabel(noBtn, noBtn.height);
+		centerButtonLabel(backBtn, backBtn.height);
+		centerButtonLabel(nextBtn, nextBtn.height);
+		updateLanguageButtons();
+
+		// 文案生成完毕后统一硬化字形边缘（必须在 centerButtonLabel 的 drawFrame 之后）
+		crispText(stepLabel);
+		crispText(titleText);
+		crispText(descText);
+		crispText(flashBody);
+		for (t in guideTexts) crispText(t);
+		for (b in langButtons) crispText(b.label);
+		crispText(yesBtn.label);
+		crispText(noBtn.label);
+		crispText(backBtn.label);
+		crispText(nextBtn.label);
+	}
+
+	function startIntroAnimation():Void
+	{
+		titleText.alpha = 0;
+		descText.alpha = 0;
+		pageGroups[0].alpha = 0;
+		FlxTween.tween(titleText, {alpha: 1}, 0.4, {ease: FlxEase.circOut});
+		FlxTween.tween(descText, {alpha: 1}, 0.4, {ease: FlxEase.circOut, startDelay: 0.1});
+		FlxTween.tween(pageGroups[0], {alpha: 1}, 0.4, {ease: FlxEase.circOut, startDelay: 0.1});
+	}
+
+	function goToPage(target:Int):Void
+	{
+		if (inTransition || target < 0 || target >= maxPages || target == currentPage) return;
+		inTransition = true;
+		currentPage = target;
+		updateText();
+		updateNavButtons();
+
+		for (i in 0...pageGroups.length)
+		{
+			FlxTween.tween(pageGroups[i], {x: (i - currentPage) * W}, 0.35, {
+				ease: FlxEase.circInOut,
+				onComplete: function(_) {
+					if (i == currentPage) inTransition = false;
+				}
+			});
+		}
+	}
+
+	function saveAndExit():Void
+	{
+		inTransition = true;
+		ClientPrefs.data.language = selectedLanguage;
+		ClientPrefs.saveSettings();
+		leftState = true;
+
+		// 淡出由本状态自己播放；目标状态的淡入交给 MusicBeatState.create()
+		FlxTransitionableState.skipNextTransIn = false;
+		FlxTransitionableState.skipNextTransOut = false;
+		Language.load();
+
+		// 首次设置保存完、语言已加载：先按保存的 splashMode 算出真正的目标状态，
+		// 完整性提示插在它前面；提示确认后再进入 logo / splash。
+		var target:flixel.FlxState = Main.createPostFirstLaunchState();
+		FlxTween.tween(fadeOverlay, {alpha: 1}, 0.45, {
+			ease: FlxEase.quadIn,
+			onComplete: function(_) {
+				#if android
+				if (IntegrityWarningState.showAfterFirstLaunch)
+				{
+					IntegrityWarningState.showAfterFirstLaunch = false;
+					IntegrityWarningState.pendingState = target;
+					FlxTransitionableState.skipNextTransIn = false;
+					FlxTransitionableState.skipNextTransOut = false;
+					MusicBeatState.switchState(new IntegrityWarningState(null));
+					return;
+				}
+				#end
+				FlxG.switchState(target);
+			}
+		});
+	}
 }
