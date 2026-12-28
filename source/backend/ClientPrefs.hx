@@ -12,6 +12,10 @@ import haxe.Json;
 import haxe.io.Bytes;
 import haxe.io.BytesOutput;
 import haxe.io.BytesInput;
+#if sys
+import sys.FileSystem;
+import sys.io.File;
+#end
 
 // Add a variable here and it will get automatically saved
 @:structInit class SaveVariables {
@@ -1217,6 +1221,142 @@ class ClientPrefs {
 	}
 
 	// ========================================================================
+	// 设置导入导出辅助 (Settings Import / Export Helpers)
+	// ========================================================================
+
+	/** Haxe StringMap → 普通匿名对象，避免 Json.stringify 把 Map 的内部字段写进去 */
+	static function _mapToObj<T>(m:Map<String, T>):Dynamic
+	{
+		var o:Dynamic = cast {};
+		if (m != null)
+			for (k => v in m)
+				Reflect.setField(o, k, v);
+		return o;
+	}
+
+	/** 普通对象 → Int Map，只接受数字值，返回跳过数 */
+	static function _objToIntMap(o:Dynamic, target:Map<String, Int>):Int
+	{
+		var skipped:Int = 0;
+		if (!_dynaIsObject(o)) return 1;
+		for (k in Reflect.fields(o))
+		{
+			var v:Dynamic = Reflect.field(o, k);
+			if (v is Int || v is Float) target.set(k, Std.int(v));
+			else skipped++;
+		}
+		return skipped;
+	}
+
+	/** 普通对象 → Float Map，只接受数字值，返回跳过数 */
+	static function _objToFloatMap(o:Dynamic, target:Map<String, Float>):Int
+	{
+		var skipped:Int = 0;
+		if (!_dynaIsObject(o)) return 1;
+		for (k in Reflect.fields(o))
+		{
+			var v:Dynamic = Reflect.field(o, k);
+			if (v is Int || v is Float) target.set(k, v);
+			else skipped++;
+		}
+		return skipped;
+	}
+
+	#if sys
+	/** SharedObject 在磁盘上的根目录，与 OpenFL SharedObject.__getPath 保持一致 */
+	static function getSavesDiskRoot():String
+	{
+		var appDir:String = lime.system.System.applicationStorageDirectory;
+		if (!appDir.endsWith('/') && !appDir.endsWith('\\')) appDir += '/';
+		return appDir + CoolUtil.getSavePath() + '/';
+	}
+
+	/** 递归收集 saves 根目录下所有 .sol 文件（相对路径 → Haxe 序列化原文） */
+	static function _collectSolFiles(dir:String, base:String, out:Map<String, String>, count:Int = 0):Int
+	{
+		if (count >= 500 || !FileSystem.exists(dir)) return count;
+		var entries:Array<String> = FileSystem.readDirectory(dir);
+		for (name in entries)
+		{
+			if (count >= 500) break;
+			var full:String = dir + name;
+			var rel:String = (base.length > 0) ? base + '/' + name : name;
+			try
+			{
+				if (FileSystem.isDirectory(full))
+					count = _collectSolFiles(full + '/', rel, out, count);
+				else if (name.toLowerCase().endsWith('.sol'))
+				{
+					// 主存档、自动镜像与键位已由独立分区覆盖，避免重复和互相覆盖
+					var lower:String = name.toLowerCase();
+					if (lower == 'funkin.sol' || lower == 'funkin_backup.sol' || lower == 'controls_v3.sol')
+						continue;
+					var content:String = File.getContent(full);
+					if (content != null && content.length > 0)
+					{
+						out.set(rel, content);
+						count++;
+					}
+				}
+			}
+			catch (e:Dynamic) {}
+		}
+		return count;
+	}
+
+	/** 写回单个 .sol 文件，并尽量同步进程内已缓存的 SharedObject */
+	static function _writeSolFile(rel:String, content:String):Bool
+	{
+		if (rel == null || content == null) return false;
+		rel = StringTools.replace(rel, '\\', '/');
+		if (rel.length == 0 || rel.indexOf('..') >= 0 || rel.startsWith('/')
+			|| !rel.toLowerCase().endsWith('.sol')) return false;
+		if (!~/^[A-Za-z0-9_.\/-]+$/.match(rel)) return false;
+		var full:String = getSavesDiskRoot() + rel;
+		var slash:Int = full.lastIndexOf('/');
+		var parent:String = (slash > 0) ? full.substr(0, slash) : full;
+		try
+		{
+			if (!FileSystem.exists(parent)) FileSystem.createDirectory(parent);
+			File.saveContent(full, content);
+		}
+		catch (e:Dynamic)
+		{
+			FlxG.log.error('ClientPrefs: Failed to restore save $rel: ' + e);
+			return false;
+		}
+		// Android 等平台走 SharedObject.getLocal，缓存中的实例需要同步，否则旧数据会覆盖新文件
+		try
+		{
+			@:privateAccess
+			var cache:Null<Map<String, openfl.net.SharedObject>> = openfl.net.SharedObject.__sharedObjects;
+			if (cache != null)
+			{
+				var slash:Int = rel.lastIndexOf('/');
+				var fileName:String = (slash >= 0) ? rel.substr(slash + 1) : rel;
+				var nameNoExt:String = fileName.substr(0, fileName.length - 4);
+				var relDir:String = (slash > 0) ? rel.substr(0, slash) : '';
+				var expectedId:String = CoolUtil.getSavePath() + (relDir.length > 0 ? '/' + relDir : '') + '/' + nameNoExt;
+				for (id => so in cache)
+				{
+					if (id == expectedId)
+					{
+						var parsed:Dynamic = new haxe.Unserializer(content).unserialize();
+						if (parsed != null && _dynaIsObject(parsed))
+						{
+							for (k in Reflect.fields(so.data)) Reflect.deleteField(so.data, k);
+							for (k in Reflect.fields(parsed)) Reflect.setField(so.data, k, Reflect.field(parsed, k));
+						}
+					}
+				}
+			}
+		}
+		catch (e:Dynamic) {}
+		return true;
+	}
+	#end
+
+	// ========================================================================
 	// 设置导入导出功能 (Settings Import / Export)
 	// ========================================================================
 
@@ -1229,7 +1369,7 @@ class ClientPrefs {
 	public static function buildExportData(config:ExportConfig):Dynamic
 	{
 		var obj:Dynamic = cast {};
-		Reflect.setField(obj, 'version', 1);
+		Reflect.setField(obj, 'version', 2);
 		Reflect.setField(obj, 'engine', 'KathyEngine');
 		Reflect.setField(obj, 'exportDate', Date.now().toString());
 		var sectionsArr:Array<String> = [];
@@ -1301,6 +1441,44 @@ class ClientPrefs {
 			Reflect.setField(obj, 'gameplay', gsObj);
 			sectionsArr.push('gameplay');
 		}
+
+		// 6. Highscore 成绩表
+		if (config.includeScores)
+		{
+			var scoresObj:Dynamic = cast {};
+			Reflect.setField(scoresObj, 'weekScores', _mapToObj(Highscore.weekScores));
+			Reflect.setField(scoresObj, 'songScores', _mapToObj(Highscore.songScores));
+			Reflect.setField(scoresObj, 'songRating', _mapToObj(Highscore.songRating));
+			Reflect.setField(obj, 'scores', scoresObj);
+			sectionsArr.push('scores');
+		}
+
+		// 7. 成就
+		#if ACHIEVEMENTS_ALLOWED
+		if (config.includeAchievements)
+		{
+			var achObj:Dynamic = cast {};
+			Reflect.setField(achObj, 'unlocked', Achievements.achievementsUnlocked);
+			Reflect.setField(achObj, 'variables', _mapToObj(Achievements.variables));
+			Reflect.setField(obj, 'achievements', achObj);
+			sectionsArr.push('achievements');
+		}
+		#end
+
+		// 8. 其余独立存档（.sol 原始序列化文本，含 keyviewer_v1 / MobileControls /
+		//    chart_editor_data / Lua initSaveData 等）
+		#if sys
+		if (config.includeSaves)
+		{
+			var solMap:Map<String, String> = new Map();
+			_collectSolFiles(getSavesDiskRoot(), '', solMap);
+			var savesObj:Dynamic = cast {};
+			for (rel => content in solMap)
+				Reflect.setField(savesObj, rel, content);
+			Reflect.setField(obj, 'saves', savesObj);
+			sectionsArr.push('saves');
+		}
+		#end
 
 		return obj;
 	}
@@ -1400,14 +1578,16 @@ class ClientPrefs {
 			result.errorMsg = '无法解析：输入不是有效的 JSON / Base64 / Zlib+Base64 格式';
 			return result;
 		}
+		result.parsedObj = importObj;
 
-		// 检查 version 字段是否存在（可选）
+		// 检查是否包含任意可识别分区（version 字段可选，兼容 v1 备份）
 		if (!Reflect.hasField(importObj, 'prefs') && !Reflect.hasField(importObj, 'keyboard') &&
 			!Reflect.hasField(importObj, 'gamepad') && !Reflect.hasField(importObj, 'mobile') &&
-			!Reflect.hasField(importObj, 'gameplay'))
+			!Reflect.hasField(importObj, 'gameplay') && !Reflect.hasField(importObj, 'scores') &&
+			!Reflect.hasField(importObj, 'achievements') && !Reflect.hasField(importObj, 'saves'))
 		{
 			result.success = false;
-			result.errorMsg = '数据格式不合法：未找到任何可识别的设置分区 (prefs/keyboard/gamepad/mobile/gameplay)';
+			result.errorMsg = '数据格式不合法：未找到任何可识别的分区';
 			return result;
 		}
 
@@ -1440,8 +1620,39 @@ class ClientPrefs {
 		}
 		if (Reflect.hasField(importObj, 'gameplay'))
 		{
-			if (_dynaIsObject(importObj.gameplay)) result.loadedSections.push('gameplay');
+			if (_dynaIsObject(importObj.gameplay))
+			{
+				result.loadedSections.push('gameplay');
+				result.appliedFieldCount += Reflect.fields(importObj.gameplay).length;
+			}
 			else result.skippedSections.push('gameplay');
+		}
+		if (Reflect.hasField(importObj, 'scores'))
+		{
+			if (_dynaIsObject(importObj.scores))
+			{
+				result.loadedSections.push('scores');
+				result.appliedFieldCount += Reflect.fields(importObj.scores).length;
+			}
+			else result.skippedSections.push('scores');
+		}
+		if (Reflect.hasField(importObj, 'achievements'))
+		{
+			if (_dynaIsObject(importObj.achievements))
+			{
+				result.loadedSections.push('achievements');
+				result.appliedFieldCount += Reflect.fields(importObj.achievements).length;
+			}
+			else result.skippedSections.push('achievements');
+		}
+		if (Reflect.hasField(importObj, 'saves'))
+		{
+			if (_dynaIsObject(importObj.saves))
+			{
+				result.loadedSections.push('saves');
+				result.appliedFieldCount += Reflect.fields(importObj.saves).length;
+			}
+			else result.skippedSections.push('saves');
 		}
 
 		result.success = result.loadedSections.length > 0;
@@ -1461,7 +1672,7 @@ class ClientPrefs {
 		var result = previewImport(raw);
 		if (!result.success) return result;
 
-		var importObj:Dynamic = decodeImport(raw);
+		var importObj:Dynamic = result.parsedObj;
 		if (importObj == null)
 		{
 			result.success = false;
@@ -1485,7 +1696,10 @@ class ClientPrefs {
 		{
 			var typeMismatchSkipped:Int = 0;
 
-			// 1. prefs —— 覆盖 ClientPrefs.data 的字段
+			// 1. prefs —— 覆盖 ClientPrefs.data 与 FlxG.save.data
+			// 注意：此前经 _safeSetField 过滤时，C++ 目标下对 @:structInit 的 Dynamic
+			// 类型判断会把全部字段判成不匹配（实测 0/320），导致设置一项都没恢复。
+			// 同版本备份字段类型一致，直接双写并逐字段 try/catch 保护即可。
 			if (toApply.contains('prefs') && Reflect.hasField(importObj, 'prefs'))
 			{
 				var prefsData:Dynamic = Reflect.field(importObj, 'prefs');
@@ -1494,14 +1708,19 @@ class ClientPrefs {
 					for (key in Reflect.fields(prefsData))
 					{
 						if (key == 'gameplaySettings') continue;
-						if (Reflect.hasField(data, key))
+						var newVal:Dynamic = Reflect.field(prefsData, key);
+						if (newVal == null) { result.skippedPrefsCount++; continue; }
+						try
 						{
-							var newVal:Dynamic = Reflect.field(prefsData, key);
-							if (newVal != null)
-							{
-								if (_safeSetField(data, key, newVal))
-									typeMismatchSkipped++;
-							}
+							Reflect.setField(data, key, newVal);
+							Reflect.setField(FlxG.save.data, key, newVal);
+							result.appliedPrefsCount++;
+						}
+						catch (e:Dynamic)
+						{
+							result.skippedPrefsCount++;
+							typeMismatchSkipped++;
+							FlxG.log.warn('ClientPrefs.applyImport: skip prefs.' + key + ': ' + e);
 						}
 					}
 				}
@@ -1518,6 +1737,7 @@ class ClientPrefs {
 						if (keyBinds.exists(name))
 						{
 							var arr = Reflect.field(kbData, name);
+							if (!Std.isOfType(arr, Array)) { typeMismatchSkipped++; continue; }
 							var newKeys:Array<FlxKey> = [];
 							var keyArr:Array<Dynamic> = cast arr; for (k in keyArr) newKeys.push(cast Std.int(k));
 							keyBinds.set(name, newKeys);
@@ -1537,6 +1757,7 @@ class ClientPrefs {
 						if (gamepadBinds.exists(name))
 						{
 							var arr = Reflect.field(gpData, name);
+							if (!Std.isOfType(arr, Array)) { typeMismatchSkipped++; continue; }
 							var newKeys:Array<FlxGamepadInputID> = [];
 							var keyArr:Array<Dynamic> = cast arr; for (k in keyArr) newKeys.push(cast Std.int(k));
 							gamepadBinds.set(name, newKeys);
@@ -1556,6 +1777,7 @@ class ClientPrefs {
 						if (mobileBinds.exists(name))
 						{
 							var arr = Reflect.field(mbData, name);
+							if (!Std.isOfType(arr, Array)) { typeMismatchSkipped++; continue; }
 							var newKeys:Array<MobileInputID> = [];
 							var keyArr:Array<Dynamic> = cast arr; for (k in keyArr) newKeys.push(cast Std.int(k));
 							mobileBinds.set(name, newKeys);
@@ -1578,8 +1800,88 @@ class ClientPrefs {
 				}
 			}
 
+			// 6. Highscore 成绩表（立即同步内存与 FlxG.save.data）
+			if (toApply.contains('scores') && Reflect.hasField(importObj, 'scores'))
+			{
+				var scData:Dynamic = Reflect.field(importObj, 'scores');
+				if (_dynaIsObject(scData))
+				{
+					if (Reflect.hasField(scData, 'weekScores'))
+					{
+						var m:Map<String, Int> = new Map();
+						typeMismatchSkipped += _objToIntMap(Reflect.field(scData, 'weekScores'), m);
+						Highscore.weekScores = m;
+						FlxG.save.data.weekScores = m;
+					}
+					if (Reflect.hasField(scData, 'songScores'))
+					{
+						var m:Map<String, Int> = new Map();
+						typeMismatchSkipped += _objToIntMap(Reflect.field(scData, 'songScores'), m);
+						Highscore.songScores = m;
+						FlxG.save.data.songScores = m;
+					}
+					if (Reflect.hasField(scData, 'songRating'))
+					{
+						var m:Map<String, Float> = new Map();
+						typeMismatchSkipped += _objToFloatMap(Reflect.field(scData, 'songRating'), m);
+						Highscore.songRating = m;
+						FlxG.save.data.songRating = m;
+					}
+				}
+			}
+
+			// 7. 成就（立即同步内存）
+			#if ACHIEVEMENTS_ALLOWED
+			if (toApply.contains('achievements') && Reflect.hasField(importObj, 'achievements'))
+			{
+				var achData:Dynamic = Reflect.field(importObj, 'achievements');
+				if (_dynaIsObject(achData))
+				{
+					if (Reflect.hasField(achData, 'unlocked') && Std.isOfType(Reflect.field(achData, 'unlocked'), Array))
+					{
+						var unlocked:Array<String> = [];
+						for (v in cast(Reflect.field(achData, 'unlocked'), Array<Dynamic>))
+							if (v is String) unlocked.push(v);
+							else typeMismatchSkipped++;
+						Achievements.achievementsUnlocked = unlocked;
+					}
+					if (_dynaIsObject(Reflect.field(achData, 'variables')))
+					{
+						var vars:Map<String, Float> = new Map();
+						typeMismatchSkipped += _objToFloatMap(Reflect.field(achData, 'variables'), vars);
+						Achievements.variables = vars;
+					}
+					Achievements.save();
+				}
+			}
+			#end
+
+			// 8. 其余独立 .sol 存档（写回磁盘；部分已绑定实例需重启后生效）
+			#if sys
+			if (toApply.contains('saves') && Reflect.hasField(importObj, 'saves'))
+			{
+				var savesData:Dynamic = Reflect.field(importObj, 'saves');
+				if (_dynaIsObject(savesData))
+				{
+					var savedCount:Int = 0;
+					for (rel in Reflect.fields(savesData))
+					{
+						var content:Dynamic = Reflect.field(savesData, rel);
+						if (content is String && _writeSolFile(rel, content)) savedCount++;
+						else typeMismatchSkipped++;
+					}
+					if (savedCount > 0) result.needsRestart = true;
+				}
+			}
+			#end
+
 			// 保存
 			saveSettings();
+			if (FlxG.save.flush() != true)
+			{
+				result.success = false;
+				result.errorMsg = '设置写入磁盘失败，请检查存档目录权限';
+			}
 			reloadVolumeKeys();
 
 			result.typeMismatchCount = typeMismatchSkipped;
@@ -1604,38 +1906,38 @@ class EncodingUtils
 {
 	private static var _b64Chars:String = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
-	/** 将 Bytes 做 Base64 编码 */
+	/** 将 Bytes 做 Base64 编码（StringBuf 线性拼接，避免大备份 O(n²) 卡顿） */
 	public static function base64Encode(input:Bytes):String
 	{
 		var len:Int = input.length;
-		var out:String = '';
+		var out:StringBuf = new StringBuf();
 		var i:Int = 0;
 		while (i + 3 <= len)
 		{
 			var n:Int = (input.get(i) << 16) | (input.get(i + 1) << 8) | input.get(i + 2);
-			out += _b64Chars.charAt((n >> 18) & 0x3F);
-			out += _b64Chars.charAt((n >> 12) & 0x3F);
-			out += _b64Chars.charAt((n >> 6) & 0x3F);
-			out += _b64Chars.charAt(n & 0x3F);
+			out.addChar(_b64Chars.charCodeAt((n >> 18) & 0x3F));
+			out.addChar(_b64Chars.charCodeAt((n >> 12) & 0x3F));
+			out.addChar(_b64Chars.charCodeAt((n >> 6) & 0x3F));
+			out.addChar(_b64Chars.charCodeAt(n & 0x3F));
 			i += 3;
 		}
 		var remaining = len - i;
 		if (remaining == 1)
 		{
 			var n2:Int = input.get(i) << 16;
-			out += _b64Chars.charAt((n2 >> 18) & 0x3F);
-			out += _b64Chars.charAt((n2 >> 12) & 0x3F);
-			out += '==';
+			out.addChar(_b64Chars.charCodeAt((n2 >> 18) & 0x3F));
+			out.addChar(_b64Chars.charCodeAt((n2 >> 12) & 0x3F));
+			out.add('==');
 		}
 		else if (remaining == 2)
 		{
 			var n3:Int = (input.get(i) << 16) | (input.get(i + 1) << 8);
-			out += _b64Chars.charAt((n3 >> 18) & 0x3F);
-			out += _b64Chars.charAt((n3 >> 12) & 0x3F);
-			out += _b64Chars.charAt((n3 >> 6) & 0x3F);
-			out += '=';
+			out.addChar(_b64Chars.charCodeAt((n3 >> 18) & 0x3F));
+			out.addChar(_b64Chars.charCodeAt((n3 >> 12) & 0x3F));
+			out.addChar(_b64Chars.charCodeAt((n3 >> 6) & 0x3F));
+			out.add('=');
 		}
-		return out;
+		return out.toString();
 	}
 
 	/** 解码 Base64 字符串为 Bytes；非法输入返回 null */
@@ -1678,14 +1980,15 @@ class EncodingUtils
 		return -1;
 	}
 
-	/** Zlib 压缩（Haxe 4 无内置 haxe.io.Compress，始终返回 null 降级） */
+	/** Zlib 压缩（haxe.zip 纯 Haxe 实现，跨平台可用） */
 	public static function zlibCompress(input:Bytes):Null<Bytes>
 	{
-		// Haxe 4 无内置 zlib 支持；如需压缩，可引入 hxcompress 等第三方库
-		return null;
+		try { return haxe.zip.Compress.run(input, 6); }
+		catch (e:Dynamic) { return null; }
 	}
 	public static function zlibDecompress(input:Bytes):Null<Bytes>
 	{
-		return null;
+		try { return haxe.zip.Uncompress.run(input); }
+		catch (e:Dynamic) { return null; }
 	}
 }
