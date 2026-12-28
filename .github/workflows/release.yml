@@ -138,10 +138,13 @@ jobs:
       artifactPath: export/release/android/bin/app/build/outputs/apk/release/*.apk
 
   # iOS 编译不依赖主机架构，用 Intel runner 同样能产出 arm64 IPA，
-  # 还能避开 arm64 容量池，减少和 macOS ARM64 抢 runner。
+  # 还能避开 arm64 容量池。但 macOS x86_64 也在 macos-15-intel 池里，
+  # 两者同时抢会触发 GitHub 的 "job was not acquired by Runner of type hosted"
+  # （Release #49 实测 iOS 15m02s 因此失败）；故排在 macOS x86_64 之后错峰执行。
+  # 未勾选 macOS x86_64 时该 needs 为 skipped，不会阻塞 iOS。
   build-ios:
     name: iOS
-    needs: commit-info
+    needs: [commit-info, build-macos-x64]
     uses: ./.github/workflows/build.yml
     if: ${{ inputs.iOS }}
     with:

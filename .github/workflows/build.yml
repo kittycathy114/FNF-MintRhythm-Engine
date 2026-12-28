@@ -75,18 +75,62 @@ jobs:
         with:
           haxe-version: ${{ env.HAXE_VERSION }}
 
-      # Haxe 库 & hxcpp 编译缓存：setupCommand 会跑 haxelib install，
-      # 命中缓存可以跳过大量下载；hxcpp 缓存能避免重复编译 C++ 层。
+      # setup/unix.sh 会把 haxelib 目录固定到 ~/haxelib，以前只缓存 ~/.haxe，
+      # 导致每次 CI 都缓存未命中、重跑 30+ 条 haxelib install/git。
+      # 这里显式绑定 Unix 路径，再按 haxelib config 的真实目录做缓存（Windows 用默认目录）。
+      - name: Setup Haxelib Path
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            mkdir -p ~/haxelib
+            haxelib setup ~/haxelib
+          fi
+
+      - name: Resolve haxelib dir
+        id: haxelib
+        shell: bash
+        run: |
+          p="$(haxelib config | sed 's|[\\/]$||')"
+          echo "path=$p" >> "$GITHUB_OUTPUT"
+
       - name: Cache Haxe & hxcpp
+        id: cache-haxe
         uses: actions/cache@v4
         with:
           path: |
+            ${{ steps.haxelib.outputs.path }}
             ~/.haxe
             ~/.hxcpp
-          key: haxe-${{ runner.os }}-${{ inputs.name }}-${{ hashFiles('Project.xml', 'hxformat.json') }}
+          key: haxe-${{ runner.os }}-${{ hashFiles('Project.xml', 'setup/*') }}
           restore-keys: |
-            haxe-${{ runner.os }}-${{ inputs.name }}-
             haxe-${{ runner.os }}-
+
+      # hxcpp 生成的 C++ 与 .o 全在 export/release/<target>/obj（约 0.9GB/平台），
+      # 以前完全没缓存，每个平台每次都从零编译 ~2400 个 C++ 文件。
+      # actions/cache 保留 mtime：源码未变时 Haxe 不重写 .cpp，hxcpp 只增量重编改动文件。
+      - name: Resolve C++ obj path
+        id: obj
+        shell: bash
+        run: |
+          case "${{ inputs.name }}" in
+            Windows)    p="export/release/windows/obj" ;;
+            Linux)      p="export/release/linux/obj" ;;
+            macOS*)     p="export/release/macos/obj" ;;
+            Android)    p="export/release/android/obj" ;;
+            iOS)        p="export/release/ios/obj" ;;
+            *)          echo "::error::Unknown platform name: ${{ inputs.name }}"; exit 1 ;;
+          esac
+          echo "path=$p" >> "$GITHUB_OUTPUT"
+
+      - name: Cache C++ Objects
+        id: cache-obj
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.obj.outputs.path }}
+          key: hxobj-${{ inputs.os }}-${{ inputs.name }}-${{ inputs.buildArgs }}-${{ hashFiles('Project.xml', 'setup/*', 'source/**') }}
+          restore-keys: |
+            hxobj-${{ inputs.os }}-${{ inputs.name }}-${{ inputs.buildArgs }}-
+            hxobj-${{ inputs.os }}-${{ inputs.name }}-
 
       # Android gradle 依赖缓存：首次运行后增量缓存 gradle wrapper + 依赖。
       - name: Cache Gradle
@@ -113,7 +157,14 @@ jobs:
           sudo apt install libvlc-dev libvlccore-dev
 
       - name: Install Libraries
+        if: steps.cache-haxe.outputs.cache-hit != 'true'
         run: ${{ inputs.setupCommand }}
+
+      - name: Cache Status
+        shell: bash
+        run: |
+          echo "haxelib cache hit: ${{ steps.cache-haxe.outputs.cache-hit }}"
+          echo "C++ obj cache hit: ${{ steps.cache-obj.outputs.cache-hit }}"
 
       - name: Config Android
         if: inputs.name == 'Android'
@@ -164,16 +215,29 @@ jobs:
       - name: Make IPA
         if: inputs.name == 'iOS'
         run: |
-          # macos-15-intel 上 Homebrew 已不提供 bottle，ldid 依赖会全部源码构建。
-          # openssl@3 的 brew link 会和 runner 预装 openssl@1.1 的
-          # /usr/local/bin/openssl 符号链接冲突，导致 brew 返回 1，
-          # 但 ldid 实际已经安装成功。先解除旧链接，再对 link 失败做容错，
-          # 最后用 command -v 做硬校验：真没装到 ldid 时步骤仍会失败。
-          brew unlink openssl@1.1 2>/dev/null || true
-          brew install ldid || command -v ldid
-          command -v ldid
+          # macos-15-intel 上 Homebrew 已停止提供 Intel bottle，brew install ldid
+          # 会从源码编译 openssl@3 + ldid（历史 iOS job 40m24s，此步占很大比重，
+          # 且伴随 brew link 报错）。优先使用 ProcursusTeam 官方预编译的
+          # Intel macOS 二进制（2.8MB，秒级下载），失败才回退 brew。
+          LDID="$RUNNER_TEMP/ldid"
+          if command -v ldid >/dev/null 2>&1; then
+            LDID="$(command -v ldid)"
+          elif curl -fsSL --retry 3 --max-time 120 \
+              -o "$LDID" \
+              "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_macosx_x86_64" \
+              && chmod +x "$LDID" \
+              && file "$LDID" | grep -q 'Mach-O 64-bit executable x86_64'; then
+            echo "Using prebuilt ldid: $LDID"
+          else
+            rm -f "$LDID"
+            # brew link 会和 runner 预装 openssl@1.1 冲突，先解链再容错，最后硬校验。
+            brew unlink openssl@1.1 2>/dev/null || true
+            brew install ldid || command -v ldid
+            command -v ldid
+            LDID="$(command -v ldid)"
+          fi
           cd export/release/ios/build/Release-iphoneos/${{ env.PROJECT_NAME }}.app
-          ldid -S../../../${{ env.PROJECT_NAME }}/${{ env.PROJECT_NAME }}.entitlements ${{ env.PROJECT_NAME }}
+          "$LDID" -S../../../${{ env.PROJECT_NAME }}/${{ env.PROJECT_NAME }}.entitlements ${{ env.PROJECT_NAME }}
           cd ..
           mkdir Payload
           mv ${{ env.PROJECT_NAME }}.app Payload
