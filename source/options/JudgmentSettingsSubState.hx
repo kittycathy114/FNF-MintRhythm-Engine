@@ -333,6 +333,16 @@ class JudgmentSettingsSubState extends BaseOptionsMenu
 		ClientPrefs.data.goodWindow    = clamp(ClientPrefs.data.goodWindow,    15,  250);
 		ClientPrefs.data.badWindow     = clamp(ClientPrefs.data.badWindow,     15,  300);
 		ClientPrefs.data.shitWindow    = clamp(ClientPrefs.data.shitWindow,    135, 300);
+		// 全链升序校正：单边联动（如 goodWindow 下调把 sickWindow 压低）可能跌破更内侧窗口，
+		// 导致该评级在 judgeNote 中永不可达（perfect < sick < good < bad < shit）
+		if (ClientPrefs.data.perfectWindow > ClientPrefs.data.sickWindow)
+			ClientPrefs.data.sickWindow = ClientPrefs.data.perfectWindow;
+		if (ClientPrefs.data.sickWindow > ClientPrefs.data.goodWindow)
+			ClientPrefs.data.goodWindow = ClientPrefs.data.sickWindow;
+		if (ClientPrefs.data.goodWindow > ClientPrefs.data.badWindow)
+			ClientPrefs.data.badWindow = ClientPrefs.data.goodWindow;
+		if (ClientPrefs.data.badWindow > ClientPrefs.data.shitWindow)
+			ClientPrefs.data.shitWindow = ClientPrefs.data.badWindow;
 	}
 
 	// 预设配置表 - 参考 Leather Engine timingPresets.txt

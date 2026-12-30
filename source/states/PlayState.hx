@@ -1132,20 +1132,30 @@ class PlayState extends MusicBeatState
 					sickWindow: ClientPrefs.data.sickWindow,
 					goodWindow: ClientPrefs.data.goodWindow,
 					badWindow: ClientPrefs.data.badWindow,
+					shitWindow: ClientPrefs.data.shitWindow,
+					useShitWindowAsSafeZone: ClientPrefs.data.useShitWindowAsSafeZone,
+					hitWindowPreset: ClientPrefs.data.hitWindowPreset,
 					safeFrames: ClientPrefs.data.safeFrames,
 					ratingOffset: ClientPrefs.data.ratingOffset,
+					preciseHit: ClientPrefs.data.preciseHit,
+					inputSystem: ClientPrefs.data.inputSystem,
 					hitsoundVolume: ClientPrefs.data.hitsoundVolume,
 					noteOffset: ClientPrefs.data.noteOffset,
 				};
 				
-				// 覆盖 ClientPrefs.data 中的判定相关字段
+				// 覆盖 ClientPrefs.data 中的判定相关字段（旧回放缺字段时 Reflect.hasField 保护）
 				if (Reflect.hasField(replayJudgmentSettings, 'rmPerfect')) ClientPrefs.data.rmPerfect = replayJudgmentSettings.rmPerfect;
 				if (Reflect.hasField(replayJudgmentSettings, 'perfectWindow')) ClientPrefs.data.perfectWindow = replayJudgmentSettings.perfectWindow;
 				if (Reflect.hasField(replayJudgmentSettings, 'sickWindow')) ClientPrefs.data.sickWindow = replayJudgmentSettings.sickWindow;
 				if (Reflect.hasField(replayJudgmentSettings, 'goodWindow')) ClientPrefs.data.goodWindow = replayJudgmentSettings.goodWindow;
 				if (Reflect.hasField(replayJudgmentSettings, 'badWindow')) ClientPrefs.data.badWindow = replayJudgmentSettings.badWindow;
+				if (Reflect.hasField(replayJudgmentSettings, 'shitWindow')) ClientPrefs.data.shitWindow = replayJudgmentSettings.shitWindow;
+				if (Reflect.hasField(replayJudgmentSettings, 'useShitWindowAsSafeZone')) ClientPrefs.data.useShitWindowAsSafeZone = replayJudgmentSettings.useShitWindowAsSafeZone;
+				if (Reflect.hasField(replayJudgmentSettings, 'hitWindowPreset')) ClientPrefs.data.hitWindowPreset = replayJudgmentSettings.hitWindowPreset;
 				if (Reflect.hasField(replayJudgmentSettings, 'safeFrames')) ClientPrefs.data.safeFrames = replayJudgmentSettings.safeFrames;
 				if (Reflect.hasField(replayJudgmentSettings, 'ratingOffset')) ClientPrefs.data.ratingOffset = replayJudgmentSettings.ratingOffset;
+				if (Reflect.hasField(replayJudgmentSettings, 'preciseHit')) ClientPrefs.data.preciseHit = replayJudgmentSettings.preciseHit;
+				if (Reflect.hasField(replayJudgmentSettings, 'inputSystem')) ClientPrefs.data.inputSystem = replayJudgmentSettings.inputSystem;
 				if (Reflect.hasField(replayJudgmentSettings, 'hitsoundVolume')) ClientPrefs.data.hitsoundVolume = replayJudgmentSettings.hitsoundVolume;
 				if (Reflect.hasField(replayJudgmentSettings, 'noteOffset')) ClientPrefs.data.noteOffset = replayJudgmentSettings.noteOffset;
 				
@@ -1177,7 +1187,12 @@ class PlayState extends MusicBeatState
 				holdScoreBonus: ClientPrefs.data.holdScoreBonus,
 				holdTailLeniency: ClientPrefs.data.holdTailLeniency,
 				holdTailLeniencyMs: ClientPrefs.data.holdTailLeniencyMs,
-				popUpRating: ClientPrefs.data.popUpRating
+				popUpRating: ClientPrefs.data.popUpRating,
+				breakComboOnBad: ClientPrefs.data.breakComboOnBad,
+				breakComboOnShit: ClientPrefs.data.breakComboOnShit,
+				accuracyMode: ClientPrefs.data.accuracyMode,
+				sustainAccuracy: ClientPrefs.data.sustainAccuracy,
+				kadeScoring: ClientPrefs.data.kadeScoring
 			};
 			
 			// 应用 basic gameplay preferences
@@ -2215,8 +2230,15 @@ isReplaying = false;
 			}
 		}
 		songSpeed = value;
-		noteKillOffset = Math.max(Conductor.stepCrochet, 350 / songSpeed * playbackRate);
+		recalcNoteKillOffset();
 		return value;
+	}
+
+	// 销毁阈值必须严格大于最大晚按窗口，否则音符在仍可命中时就被提前判 Miss 并移除。
+	private function recalcNoteKillOffset():Void
+	{
+		var maxLateWindow:Float = Conductor.safeZoneOffset + playerLateBonus() + 32;
+		noteKillOffset = Math.max(Math.max(Conductor.stepCrochet, 350 / songSpeed * playbackRate), maxLateWindow);
 	}
 
 	function set_playbackRate(value:Float):Float
@@ -2243,6 +2265,7 @@ isReplaying = false;
 			Conductor.safeZoneOffset = ClientPrefs.data.shitWindow * value;
 		else
 			Conductor.safeZoneOffset = (ClientPrefs.data.safeFrames / 60) * 1000 * value;
+		recalcNoteKillOffset();
 		#if VIDEOS_ALLOWED
 		if(videoCutscene != null && videoCutscene.videoSprite != null) videoCutscene.videoSprite.bitmap.rate = value;
 		#end
@@ -6117,10 +6140,13 @@ tempScore += '${lblScore}: ${songScore}';
 				Conductor.songPosition += elapsed * 1000 * playbackRate;
 				if (Conductor.songPosition >= Conductor.offset)
 				{
-					Conductor.songPosition = FlxMath.lerp(FlxG.sound.music.time + Conductor.offset, Conductor.songPosition, Math.exp(-elapsed * 5));
-					var timeDiff:Float = Math.abs((FlxG.sound.music.time + Conductor.offset) - Conductor.songPosition);
-					if (timeDiff > 1000 * playbackRate)
-						Conductor.songPosition = Conductor.songPosition + 1000 * FlxMath.signOf(timeDiff);
+					var audioTime:Float = FlxG.sound.music.time + Conductor.offset;
+					Conductor.songPosition = FlxMath.lerp(audioTime, Conductor.songPosition, Math.exp(-elapsed * 5));
+					// 必须用带符号差值决定校正方向：旧代码对 Math.abs 取 signOf 恒为 +1，
+					// 音频时钟落后于逻辑时钟时会把 songPosition 越推越远，导致音符集体瞬时 Miss。
+					var signedDiff:Float = audioTime - Conductor.songPosition;
+					if (Math.abs(signedDiff) > 1000 * playbackRate)
+						Conductor.songPosition += 1000 * FlxMath.signOf(signedDiff);
 				}
 			}
 
@@ -6264,8 +6290,9 @@ tempScore += '${lblScore}: ${songScore}';
 				// 三者都只记账、不建对象，让游标能跟上 1M+ NPS 的到期速度。
 				// （sustain 不参与：它要维持 parent/tail 引用链，数量也极少。）
 				var liveBudget:Int = spamTuning ? SPAM_MAX_LIVE_NOTES : 0;
+				var expiredCutoff:Float = noteKillOffset + playerJudgeOffset() + playerLateBonus();
 				if (spamTuning && !noteData.isSustainNote
-					&& (Conductor.songPosition - (noteData.strumTime + chartNoteOffset) > noteKillOffset
+					&& (Conductor.songPosition - (noteData.strumTime + chartNoteOffset) > expiredCutoff
 						|| (spawnCap > 0 && notesSpawnedThisFrame >= spawnCap)
 						|| (liveBudget > 0 && notes.length >= liveBudget)))
 				{
@@ -6273,7 +6300,7 @@ tempScore += '${lblScore}: ${songScore}';
 					settleBudget--;
 					settledCount++;
 					// 诊断：区分是哪一条结算条件把它吃掉的
-					if (Conductor.songPosition - (noteData.strumTime + chartNoteOffset) > noteKillOffset)
+					if (Conductor.songPosition - (noteData.strumTime + chartNoteOffset) > expiredCutoff)
 						spamStatExpired++;
 					else if (spawnCap > 0 && notesSpawnedThisFrame >= spawnCap)
 						spamStatCapped++;
@@ -6810,7 +6837,8 @@ ensureNoteLodBuffer(lodCols, lodStride);
 								if(daNote.isSustainNote && strum.sustainReduce) daNote.clipToStrumNote(strum);
 
 								// Kill extremely late notes and cause misses
-								if (Conductor.songPosition - daNote.strumTime > noteKillOffset)
+								var judgeKillOffset:Float = noteKillOffset + playerJudgeOffset() + playerLateBonus();
+								if (Conductor.songPosition - daNote.strumTime > judgeKillOffset)
 								{
 									if (isPlayerNote(daNote) /*&& !cpuControlled */&& !daNote.ignoreNote && !endingSong && (daNote.tooLate || !daNote.wasGoodHit))
 										noteMiss(daNote);
@@ -6827,7 +6855,7 @@ ensureNoteLodBuffer(lodCols, lodStride);
 										daNote.y > FlxG.height || daNote.y + daNote.height < 0 ||
 										daNote.x > FlxG.width || daNote.x + daNote.width < 0
 									);
-									var extremelyLate:Bool = (Conductor.songPosition - daNote.strumTime > noteKillOffset * 0.9);
+									var extremelyLate:Bool = (Conductor.songPosition - daNote.strumTime > judgeKillOffset * 0.9);
 									if (offscreen || extremelyLate)
 										daNote.active = daNote.visible = false;
 								}
@@ -8108,7 +8136,9 @@ ensureNoteLodBuffer(lodCols, lodStride);
 		averageMs = allNotesMs/songHits;
 
 		// 存储打击数据供 HitGraph 使用，同时一次性计算 daRating 给后续计分/动画/EX贴图 共用
-		var daRating:Rating = Conductor.judgeNote(ratingsData, noteDiff / playbackRate);
+		// 判定与 ms 文本统一使用按 playbackRate 归一化的误差，避免倍速下显示值与评级口径不一致
+		var judgeDiff:Float = noteDiff / playbackRate;
+		var daRating:Rating = Conductor.judgeNote(ratingsData, judgeDiff);
 		// Leather modchart 事件：popUpScore(rating, combo)（对照 LE 原版 PlayState ~2877）
 		callOnLeatherScripts('popUpScore', [daRating.name, combo]);
 		// Sick+ 模式：命中 perfect 窗口时，判定为 Sick 但给予 Perfect 分数(500)，且可选显示 Perfect 贴图
@@ -8181,7 +8211,7 @@ ensureNoteLodBuffer(lodCols, lodStride);
 					default:
 						msTimeTxt.color = FlxColor.RED; // bad / shit
 				}
-				msTimeTxt.text = CoolUtil.floorDecimal(noteDiff, 2) + "ms";
+				msTimeTxt.text = CoolUtil.floorDecimal(judgeDiff, 2) + "ms";
 				msTimeTxt.updateHitbox();
 			// 统一使用 NoteOffsetState 预览位置（Kathy 基准），Kade 只保留颜色/淡出差异
 			// [6,7] 始终作为 msTimeTxt 二次偏移；'numScore' 时沿用 combo 数字槽位 [2,3] 作为基础锚点
@@ -8260,7 +8290,7 @@ ensureNoteLodBuffer(lodCols, lodStride);
 			}
 			
 			if(cpuControlled && ClientPrefs.data.botplayPerfectTiming) msTimeTxt.text = "0ms" + modeLabel;
-			else msTimeTxt.text = Std.string(CoolUtil.floorDecimal(noteDiff, 2)) + "ms" + modeLabel;
+			else msTimeTxt.text = Std.string(CoolUtil.floorDecimal(judgeDiff, 2)) + "ms" + modeLabel;
 			msTimeTxt.color = noteDiff < 0 ? FlxColor.ORANGE : FlxColor.CYAN;
 
 			if (msTimeTxtTween1 != null){
@@ -8845,6 +8875,16 @@ ensureNoteLodBuffer(lodCols, lodStride);
 		}
 	}
 
+	// 玩家侧判定时间基准：命中窗口、漏击、空按、尾判均共用，
+	// 与 popUpScore 的 noteDiff 保持同一偏移，避免「校准只改评级、不改能否打中」。
+	public inline function playerJudgeOffset():Float
+		return cpuControlled ? 0 : ClientPrefs.data.ratingOffset;
+
+	// 移动端触屏偏晚补偿：popUpScore 仅在 noteDiff<0 时叠加，
+	// 对应到窗口即只放宽晚按侧（lateWindow），不影响早按侧。
+	public inline function playerLateBonus():Float
+		return (!cpuControlled && ClientPrefs.data.mobileJudgmentCompensation) ? ClientPrefs.data.mobileJudgmentOffset : 0;
+
 	private function keyPressed(key:Int)
 	{
 		if(cpuControlled || paused || inCutscene || key < 0 || key >= playerSideStrums().length || !generatedMusic || endingSong || playerSideChar().stunned || isReplaying) return;
@@ -8865,9 +8905,9 @@ ensureNoteLodBuffer(lodCols, lodStride);
 			if (strumsBlocked[n.noteData] || !isPlayerNote(n) || n.tooLate || n.wasGoodHit || n.blockHit) return false;
 			if (preciseHit)
 			{
-				var timeUntilHit:Float = n.strumTime - Conductor.songPosition;
+				var timeUntilHit:Float = n.strumTime - (Conductor.songPosition - playerJudgeOffset());
 				var earlyWindow:Float = Conductor.safeZoneOffset * n.earlyHitMult;
-				var lateWindow:Float = Conductor.safeZoneOffset * n.lateHitMult;
+				var lateWindow:Float = Conductor.safeZoneOffset * n.lateHitMult + playerLateBonus();
 				return (timeUntilHit > -lateWindow && timeUntilHit < earlyWindow);
 			}
 			return n.canBeHit;
@@ -9093,13 +9133,21 @@ ensureNoteLodBuffer(lodCols, lodStride);
 		// 超出则视为释放时机不当，交由 tooLate/kill 逻辑触发 miss（按久超时照样断连并加miss）。
 		if(lastTail != null && !lastTail.wasGoodHit)
 		{
-			var lateWindow:Float = Conductor.safeZoneOffset * lastTail.lateHitMult;
+			// 与主按键路径一致：松手瞬间同步音频时钟，并在 goodNoteHit 计算完 noteDiff 后还原
+			var precise:Bool = ClientPrefs.data.preciseHit && !backend.RenderClock.active
+				&& FlxG.sound.music != null && FlxG.sound.music.playing;
+			var lastTime:Float = Conductor.songPosition;
+			if(precise) Conductor.songPosition = FlxG.sound.music.time + Conductor.offset;
+
+			var lateWindow:Float = Conductor.safeZoneOffset * lastTail.lateHitMult + playerLateBonus();
 			var len:Float = (holdTailLeniency) ? holdTailLeniencyMs : 0;
+			var judgePos:Float = Conductor.songPosition - playerJudgeOffset();
 			var lowerBound:Float = lastTail.strumTime - len;                 // 放宽早松手
 			var upperBound:Float = lastTail.strumTime + lateWindow + len;    // 放宽晚松手(含原 lateWindow)
-			var songPos:Float = Conductor.songPosition;
-			if(songPos >= lowerBound && songPos <= upperBound)
+			if(judgePos >= lowerBound && judgePos <= upperBound)
 				goodNoteHit(lastTail); // 触发 goodNoteHit 中"尾部有效命中"分支(combo+评级, 不加分)
+
+			if(precise) Conductor.songPosition = lastTime;
 		}
 	}
 
@@ -9452,9 +9500,9 @@ ensureNoteLodBuffer(lodCols, lodStride);
 			if (n == null || !n.exists) continue;
 			if (!isPlayerNote(n)) continue;
 			if (n.wasGoodHit || n.tooLate || n.blockHit) continue;
-			var timeUntilHit:Float = n.strumTime - Conductor.songPosition;
+			var timeUntilHit:Float = n.strumTime - (Conductor.songPosition - playerJudgeOffset());
 			var earlyWindow:Float = Conductor.safeZoneOffset * n.earlyHitMult;
-			var lateWindow:Float = Conductor.safeZoneOffset * n.lateHitMult;
+			var lateWindow:Float = Conductor.safeZoneOffset * n.lateHitMult + playerLateBonus();
 			if (timeUntilHit > -lateWindow && timeUntilHit < earlyWindow) return true;
 		}
 		return false;
@@ -9464,8 +9512,9 @@ ensureNoteLodBuffer(lodCols, lodStride);
 	// 原版 updateGhostTapTimer 用这个（getNotesOnScreen 语义）—— 屏幕上无音符时冷却才开始递减
 	function hasPlayerNotesOnScreen():Bool
 	{
-		var earlyCutoff:Float = Conductor.songPosition - Conductor.safeZoneOffset;
-		var lateCutoff:Float = Conductor.songPosition + Conductor.safeZoneOffset * 3;
+		var judgePos:Float = Conductor.songPosition - playerJudgeOffset();
+		var earlyCutoff:Float = judgePos - Conductor.safeZoneOffset;
+		var lateCutoff:Float = judgePos + Conductor.safeZoneOffset * 3;
 		for (n in notes.members)
 		{
 			if (n == null || !n.exists) continue;
@@ -10440,8 +10489,13 @@ ensureNoteLodBuffer(lodCols, lodStride);
 			if (Reflect.hasField(originalJudgmentSettings, 'sickWindow')) ClientPrefs.data.sickWindow = originalJudgmentSettings.sickWindow;
 			if (Reflect.hasField(originalJudgmentSettings, 'goodWindow')) ClientPrefs.data.goodWindow = originalJudgmentSettings.goodWindow;
 			if (Reflect.hasField(originalJudgmentSettings, 'badWindow')) ClientPrefs.data.badWindow = originalJudgmentSettings.badWindow;
+			if (Reflect.hasField(originalJudgmentSettings, 'shitWindow')) ClientPrefs.data.shitWindow = originalJudgmentSettings.shitWindow;
+			if (Reflect.hasField(originalJudgmentSettings, 'useShitWindowAsSafeZone')) ClientPrefs.data.useShitWindowAsSafeZone = originalJudgmentSettings.useShitWindowAsSafeZone;
+			if (Reflect.hasField(originalJudgmentSettings, 'hitWindowPreset')) ClientPrefs.data.hitWindowPreset = originalJudgmentSettings.hitWindowPreset;
 			if (Reflect.hasField(originalJudgmentSettings, 'safeFrames')) ClientPrefs.data.safeFrames = originalJudgmentSettings.safeFrames;
 			if (Reflect.hasField(originalJudgmentSettings, 'ratingOffset')) ClientPrefs.data.ratingOffset = originalJudgmentSettings.ratingOffset;
+			if (Reflect.hasField(originalJudgmentSettings, 'preciseHit')) ClientPrefs.data.preciseHit = originalJudgmentSettings.preciseHit;
+			if (Reflect.hasField(originalJudgmentSettings, 'inputSystem')) ClientPrefs.data.inputSystem = originalJudgmentSettings.inputSystem;
 			if (Reflect.hasField(originalJudgmentSettings, 'hitsoundVolume')) ClientPrefs.data.hitsoundVolume = originalJudgmentSettings.hitsoundVolume;
 			if (Reflect.hasField(originalJudgmentSettings, 'noteOffset')) ClientPrefs.data.noteOffset = originalJudgmentSettings.noteOffset;
 			
@@ -10484,6 +10538,12 @@ ensureNoteLodBuffer(lodCols, lodStride);
 			if (Reflect.hasField(originalGameplaySettings, 'holdTailLeniency')) ClientPrefs.data.holdTailLeniency = originalGameplaySettings.holdTailLeniency;
 			if (Reflect.hasField(originalGameplaySettings, 'holdTailLeniencyMs')) ClientPrefs.data.holdTailLeniencyMs = originalGameplaySettings.holdTailLeniencyMs;
 			if (Reflect.hasField(originalGameplaySettings, 'popUpRating')) ClientPrefs.data.popUpRating = originalGameplaySettings.popUpRating;
+			// 回放应用段会覆盖这些判定/计分字段，退出回放必须一并恢复，否则污染后续普通局
+			if (Reflect.hasField(originalGameplaySettings, 'breakComboOnBad')) ClientPrefs.data.breakComboOnBad = originalGameplaySettings.breakComboOnBad;
+			if (Reflect.hasField(originalGameplaySettings, 'breakComboOnShit')) ClientPrefs.data.breakComboOnShit = originalGameplaySettings.breakComboOnShit;
+			if (Reflect.hasField(originalGameplaySettings, 'accuracyMode')) ClientPrefs.data.accuracyMode = originalGameplaySettings.accuracyMode;
+			if (Reflect.hasField(originalGameplaySettings, 'sustainAccuracy')) ClientPrefs.data.sustainAccuracy = originalGameplaySettings.sustainAccuracy;
+			if (Reflect.hasField(originalGameplaySettings, 'kadeScoring')) ClientPrefs.data.kadeScoring = originalGameplaySettings.kadeScoring;
 		}
 		
 		// 重置回放设置静态变量。

@@ -1239,9 +1239,14 @@ class Note extends FlxSprite
 		}
 		else
 		{
-			canBeHit = (timeUntilHit > -lateWindow && timeUntilHit < earlyWindow);
+			// 玩家侧命中/漏击窗口与评级共用判定基准（ratingOffset 平移中心、触屏补偿放宽晚按侧）
+			var ps:PlayState = inEditor ? null : PlayState.instance;
+			var judgeOffset:Float = (ps != null) ? ps.playerJudgeOffset() : 0;
+			var playerLateWindow:Float = lateWindow + ((ps != null) ? ps.playerLateBonus() : 0);
+			var playerTimeUntilHit:Float = timeUntilHit + judgeOffset;
+			canBeHit = (playerTimeUntilHit > -playerLateWindow && playerTimeUntilHit < earlyWindow);
 
-			if (strumTime < Conductor.songPosition - lateWindow && !wasGoodHit)
+			if (playerTimeUntilHit < -playerLateWindow && !wasGoodHit)
 				tooLate = true;
 		}
 
