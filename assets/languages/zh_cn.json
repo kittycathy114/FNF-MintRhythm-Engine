@@ -717,6 +717,7 @@
   "spine_err_atlas_missing": "Atlas 文件不存在: {0}",
   "spine_err_skel_missing": "骨架文件不存在: {0}",
   "spine_err_load_failed": "加载失败: {0}",
+  "spine_err_version_mismatch": "骨架版本 {0} 高于 Haxe 运行时 4.2.9（4.2 分支最终版）：请用 Spine 4.2.9 重新导出，或用 spine-converter 降级到 4.2（{1}）",
   "spine_err_atlas_ext": "请选择 .atlas 文件。",
   "spine_err_skel_ext": "请选择 .skel 或 .json 骨架文件。",
   "spine_import_multiple": "已从文件夹导入 {0} 个 Spine 角色。",

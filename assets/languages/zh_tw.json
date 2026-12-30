@@ -692,6 +692,7 @@
   "spine_err_atlas_missing": "Atlas 檔案不存在: {0}",
   "spine_err_skel_missing": "骨架檔案不存在: {0}",
   "spine_err_load_failed": "載入失敗: {0}",
+  "spine_err_version_mismatch": "骨架版本 {0} 高於 Haxe 執行階段 4.2.9（4.2 分支最終版）：請用 Spine 4.2.9 重新匯出，或用 spine-converter 降級至 4.2（{1}）",
   "spine_err_atlas_ext": "請選擇 .atlas 檔案。",
   "spine_err_skel_ext": "請選擇 .skel 或 .json 骨架檔案。",
   "spine_import_multiple": "已從資料夾匯入 {0} 個 Spine 角色。",

@@ -1583,10 +1583,83 @@ class SpineViewerState extends MusicBeatState
 		}
 		catch (e:Dynamic)
 		{
-			showHint(StringTools.replace(Language.get('spine_err_load_failed'), '{0}', Std.string(e)));
-			trace("SpineViewerState.buildCharacter error: " + Std.string(e));
+			var detail:String = Std.string(e);
+			#if sys
+			var skelVer:String = detectSkeletonVersion(skeletonPath);
+			if (skelVer != null && skeletonVersionNewerThanRuntime(skelVer))
+			{
+				showHint(StringTools.replace(
+					StringTools.replace(Language.get('spine_err_version_mismatch'), '{0}', skelVer),
+					'{1}', detail));
+			}
+			else
+			{
+				showHint(StringTools.replace(Language.get('spine_err_load_failed'), '{0}', detail));
+			}
+			#else
+			showHint(StringTools.replace(Language.get('spine_err_load_failed'), '{0}', detail));
+			#end
+			trace("SpineViewerState.buildCharacter error: " + detail);
 			return null;
 		}
+	}
+
+	/** 与 Project.xml 使用的 spine-haxe 版本保持一致；升级依赖时同步修改 */
+	static final SPINE_RUNTIME_VERSION:String = '4.2.9';
+
+	/** 读取 .skel 头部或 .json 开头的 Spine 导出版本号（如 "4.2.33"）；读取失败返回 null */
+	function detectSkeletonVersion(path:String):String
+	{
+		#if sys
+		try
+		{
+			if (!sys.FileSystem.exists(path)) return null;
+			var head:haxe.io.Bytes = sys.io.File.getBytes(path);
+			if (path.toLowerCase().endsWith('.skel'))
+			{
+				var pos:Int = 8; // 8 字节 hash
+				if (head.length < pos + 1) return null;
+				var len:Int = 0, shift:Int = 0, b:Int;
+				while (true)
+				{
+					b = head.get(pos++);
+					len |= (b & 0x7f) << shift;
+					shift += 7;
+					if ((b & 0x80) == 0 || pos >= head.length) break;
+				}
+				len--; // BinaryInput.readString 的长度含 1 字节计数前缀
+				if (len <= 0 || len > 32 || pos + len > head.length) return null;
+				var s:String = '';
+				for (i in 0...len) s += String.fromCharCode(head.get(pos + i));
+				return s;
+			}
+			else
+			{
+				var txt:String = head.getString(0, Std.int(Math.min(head.length, 4096)));
+				var m:EReg = ~/"spine"\s*:\s*"([^"]+)"/;
+				return m.match(txt) ? m.matched(1) : null;
+			}
+		}
+		catch (e:Dynamic) return null;
+		#else
+		return null;
+		#end
+	}
+
+	static function skeletonVersionNewerThanRuntime(ver:String):Bool
+	{
+		var a:Array<String> = ver.split('.');
+		var b:Array<String> = SPINE_RUNTIME_VERSION.split('.');
+		if (a.length < 3 || b.length < 3) return false;
+		var av:Array<Null<Int>> = [Std.parseInt(a[0]), Std.parseInt(a[1]), Std.parseInt(a[2])];
+		var bv:Array<Null<Int>> = [Std.parseInt(b[0]), Std.parseInt(b[1]), Std.parseInt(b[2])];
+		if (av[0] == null || av[1] == null || av[2] == null) return false;
+		for (i in 0...3)
+		{
+			if (av[i] > bv[i]) return true;
+			if (av[i] < bv[i]) return false;
+		}
+		return false;
 	}
 
 	function applyActiveRGB():Void
