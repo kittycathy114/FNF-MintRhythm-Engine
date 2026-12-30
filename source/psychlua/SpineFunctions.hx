@@ -158,7 +158,7 @@ class SpineFunctions
 
 		Lua_helper.add_callback(lua, "spineSpriteExists", function(tag:String) {
 			var obj = MusicBeatState.getVariables().get(tag);
-			return (obj != null && Std.isOfType(obj, SkeletonSprite) || Std.isOfType(obj, NoCullSkeletonSprite));
+			return obj != null && Std.isOfType(obj, SkeletonSprite); // NoCullSkeletonSprite 是其子类
 		});
 
 		Lua_helper.add_callback(lua, "addSpineSprite", function(tag:String, ?inFront:Bool = false) {

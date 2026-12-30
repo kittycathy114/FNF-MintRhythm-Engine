@@ -192,6 +192,8 @@ class SkeletonSprite extends FlxObject {
 
 	function renderMeshes():Void {
 		var clipper:SkeletonClipping = SkeletonSprite.clipper;
+		// 静态 clipper 多角色共享：每帧开始时清掉可能残留的裁剪状态
+		clipper.clipEnd();
 		var drawOrder:Array<Slot> = skeleton.drawOrder;
 		var attachmentColor:spine.Color;
 		var mesh:SkeletonMesh = null;
@@ -357,7 +359,8 @@ class SkeletonSprite extends FlxObject {
 		}
 	}
 
-	private function getFlixelMeshFromRendererAttachment(region:RenderedAttachment) {
+	// 同包可见：NoCullSkeletonSprite 覆写它来使用不做视口剔除的 mesh
+	function getFlixelMeshFromRendererAttachment(region:Dynamic) {
 		if (region.rendererObject == null) {
 			var skeletonMesh = new SkeletonMesh();
 			region.rendererObject = skeletonMesh;
