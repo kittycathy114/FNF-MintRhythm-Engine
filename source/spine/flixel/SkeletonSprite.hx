@@ -203,7 +203,10 @@ class SkeletonSprite extends FlxObject {
 		var uvs:Array<Float>;
 		var twoColorTint:Bool = false;
 		var vertexSize:Int = twoColorTint ? 12 : 8;
-		_tempMatrix = getTransformMatrix();
+		// mesh.x/y 已经放置了 (x + offsetX, y + offsetY) 的平移；顶点矩阵这里只做旋转，
+		// 否则 angle != 0 时会把平移叠加两次，等 angle 回到 0 的那一帧角色就会突然瞬移。
+		_tempMatrix.identity();
+		_tempMatrix.rotate(angle * Math.PI / 180);
 		for (slot in drawOrder) {
 			var clippedVertexSize:Int = clipper.isClipping() ? 2 : vertexSize;
 			if (!slot.bone.active) {
