@@ -245,6 +245,19 @@ class AndroidFilePicker
 		}
 		return true;
 	}
+
+	/**
+	 * 选目录并递归复制到应用缓存，回调拿到可直接用 sys.FileSystem 读取的目录绝对路径。
+	 * 用于 Spine 角色文件夹（.atlas + .skel/.json + .png 贴图需在同一目录树内）。
+	 * @param onPicked (path)，取消或失败时为 null
+	 */
+	public static function pickDirectoryToCache(?onPicked:String->Void):Bool
+	{
+		return pickDirectory(function(uri:String) {
+			var path:String = (uri != null) ? MobileUtil.copyTreeToCache(uri) : null;
+			if (onPicked != null) onPicked(path);
+		});
+	}
 }
 
 #end

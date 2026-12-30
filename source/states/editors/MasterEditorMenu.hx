@@ -140,7 +140,7 @@ class MasterEditorMenu extends MusicBeatState
 				case 'Story Editor (WIP)':
 					MusicBeatState.switchState(new StoryEditorState());
 			}
-			FlxG.sound.music.volume = 0;
+			if (FlxG.sound.music != null) FlxG.sound.music.volume = 0;
 			FreeplayState.destroyFreeplayVocals();
 		}
 		

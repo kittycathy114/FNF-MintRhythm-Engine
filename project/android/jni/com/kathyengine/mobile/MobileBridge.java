@@ -1087,4 +1087,94 @@ public class MobileBridge {
 			+ (isDebuggable() ? "1" : "0") + "\n"
 			+ getInstallerPackageName();
 	}
+
+	// ------------------------------------------------------------------
+	// SAF 目录递归导入（Spine 角色文件夹：.atlas + .skel/.json + .png）
+	// 使用 DocumentsContract（API 21+，无需 androidx.documentfile 依赖）
+	// ------------------------------------------------------------------
+	private static final long SPINE_COPY_MAX_BYTES = 512L * 1024 * 1024;
+	private static final int SPINE_COPY_MAX_FILES = 2000;
+	private static long spineCopyBytes = 0;
+	private static int spineCopyFiles = 0;
+
+	public static String copyTreeToCache(String uriString) {
+		if (uriString == null) return null;
+		Context c = ctx();
+		if (c == null) return null;
+		try {
+			Uri treeUri = Uri.parse(uriString);
+			String rootId = android.provider.DocumentsContract.getTreeDocumentId(treeUri);
+			File root = new File(c.getCacheDir(), "spine_import_" + System.currentTimeMillis());
+			if (!root.mkdirs()) return null;
+			spineCopyBytes = 0;
+			spineCopyFiles = 0;
+			if (!copyTreeChildren(c, treeUri, rootId, root, 0)) {
+				deleteRecursive(root);
+				return null;
+			}
+			return root.getAbsolutePath();
+		} catch (Exception e) {
+			e.printStackTrace();
+			return null;
+		}
+	}
+
+	private static boolean copyTreeChildren(Context c, Uri treeUri, String dirId, File destDir, int depth) throws Exception {
+		if (depth > 12) return false;
+		Uri children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirId);
+		android.database.Cursor cur = c.getContentResolver().query(children,
+			new String[]{
+				android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+				android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+				android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
+			}, null, null, null);
+		if (cur == null) return false;
+		try {
+			while (cur.moveToNext()) {
+				String docId = cur.getString(0);
+				String name = cur.getString(1);
+				String mime = cur.getString(2);
+				if (docId == null || name == null) continue;
+				String safe = name.replaceAll("[^A-Za-z0-9._-]", "_");
+				if (safe.length() == 0 || safe.equals(".") || safe.equals("..")) safe = "file";
+				File target = new File(destDir, safe);
+				Uri docUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+				if (android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)
+					|| (mime != null && mime.endsWith("/directory"))) {
+					if (!target.exists() && !target.mkdirs()) return false;
+					if (!copyTreeChildren(c, treeUri, docId, target, depth + 1)) return false;
+				} else {
+					if (spineCopyFiles >= SPINE_COPY_MAX_FILES) return false;
+					InputStream in = c.getContentResolver().openInputStream(docUri);
+					if (in == null) continue;
+					FileOutputStream out = new FileOutputStream(target);
+					try {
+						byte[] buf = new byte[16384];
+						int len;
+						while ((len = in.read(buf)) > 0) {
+							spineCopyBytes += len;
+							if (spineCopyBytes > SPINE_COPY_MAX_BYTES) return false;
+							out.write(buf, 0, len);
+						}
+						spineCopyFiles++;
+					} finally {
+						out.close();
+						in.close();
+					}
+				}
+			}
+		} finally {
+			cur.close();
+		}
+		return spineCopyFiles > 0;
+	}
+
+	private static void deleteRecursive(File f) {
+		if (f == null || !f.exists()) return;
+		File[] kids = f.listFiles();
+		if (kids != null) {
+			for (int i = 0; i < kids.length; i++) deleteRecursive(kids[i]);
+		}
+		f.delete();
+	}
 }

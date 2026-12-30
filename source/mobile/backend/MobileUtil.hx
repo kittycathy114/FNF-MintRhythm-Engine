@@ -230,6 +230,17 @@ class MobileUtil
 		#end
 	}
 
+	/** 递归复制 SAF 目录树到应用缓存目录，返回可 sys.FileSystem 读取的绝对路径。仅 Android。 */
+	public static function copyTreeToCache(uri:String):String
+	{
+		#if android
+		if (uri == null) return null;
+		return JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'copyTreeToCache', '(Ljava/lang/String;)Ljava/lang/String;')(uri);
+		#else
+		return null;
+		#end
+	}
+
 	/** 最近一次 copyUriToCache 失败原因，仅 Android。 */
 	public static function getLastAudioCopyError():String
 	{

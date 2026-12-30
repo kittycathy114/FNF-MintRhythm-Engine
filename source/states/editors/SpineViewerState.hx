@@ -8,11 +8,28 @@ import flixel.math.FlxMath;
 import flixel.text.FlxText;
 import flixel.util.FlxColor;
 
-import backend.ui.PsychUIInputText;
-import backend.ui.PsychUIButton;
-import backend.ui.PsychUICheckBox;
-import backend.ui.PsychUISlider;
+import backend.Language;
+import backend.ui.EditorUITheme;
+import haxe.ui.constants.Priority;
+import haxe.ui.constants.ScrollMode;
+import haxe.ui.constants.ScrollPolicy;
+import haxe.ui.events.MouseEvent as UIMouseEvent;
+import haxe.ui.backend.flixel.MouseHelper;
+import haxe.ui.core.Component;
+import haxe.ui.core.Screen;
+import haxe.ui.components.Button;
+import haxe.ui.components.CheckBox;
+import haxe.ui.components.Label;
+import haxe.ui.components.HorizontalSlider;
+import haxe.ui.components.TextArea;
+import haxe.ui.containers.Box;
+import haxe.ui.containers.HBox;
+import haxe.ui.containers.ScrollView;
+import haxe.ui.containers.VBox;
 import states.editors.content.FileDialogHandler;
+#if android
+import mobile.backend.AndroidFilePicker;
+#end
 import spineflixel.SpineViewerTextureLoader;
 import mobile.backend.StorageUtil;
 
@@ -28,6 +45,7 @@ import spine.attachments.RegionAttachment;
 import spine.attachments.MeshAttachment;
 import spine.atlas.TextureAtlasRegion;
 import flixel.graphics.FlxGraphic;
+import openfl.display.BitmapData;
 
 #if desktop
 import lime.app.Application;
@@ -59,19 +77,15 @@ import cpp.vm.Gc;
  */
 class SpineViewerState extends MusicBeatState
 {
-	// Layout constants
-	static final TOP_BAR_H:Int = 40;
-	static final PANEL_W:Int = 240;
-	static final INPUT_W:Int = 175;
-	// Y where the animation list begins inside the right panel
-	static final LIST_TOP:Int = TOP_BAR_H + 122;
-
-	// UI font: use the project's unifont so CJK glyphs and symbols render
-	// correctly in the editor chrome (buttons, labels, lists, etc.).
-	static final UI_FONT:String = 'unifont-18.0.01.otf';
-
+	// 四区编辑器布局：顶部双行工具栏 / 左侧角色列表 / 中间画布 / 右侧属性检查器 / 底部状态栏
+	static final TOP_BAR_H:Int = 80;
+	static final LEFT_W:Int = 230;
+	static final RIGHT_W:Int = 340;
+	static final STATUS_H:Int = 62;
 
 	var uiCam:FlxCamera;
+	var uiComponents:Array<Component> = [];
+	var rightPanel:Box;
 
 	var charGroup:FlxGroup;
 
@@ -79,8 +93,8 @@ class SpineViewerState extends MusicBeatState
 	var activeChar:SpineCharacter;
 	var dragTarget:SpineCharacter;
 
-	var atlasInput:PsychUIInputText;
-	var skeletonInput:PsychUIInputText; // accepts either .skel or .json
+	var atlasInput:TextArea;
+	var skeletonInput:TextArea; // accepts either .skel or .json
 
 	var fileHandler:FileDialogHandler;
 	var pendingPicker:String = null; // 'atlas' | 'skeleton'
@@ -89,36 +103,47 @@ class SpineViewerState extends MusicBeatState
 	var dropHandler:(String)->Void = null;
 	#end
 
-	var animTexts:Array<FlxText> = [];
-	var animScroll:Float = 0;
-	var animPanel:FlxSprite;
-	var animScrollBar:FlxSprite;
-	var animTitle:FlxText;
-	var rSlider:PsychUISlider;
-	var gSlider:PsychUISlider;
-	var bSlider:PsychUISlider;
-	var animListTop:Float = LIST_TOP;
-	var topBar:FlxSprite;
+	var animButtons:Array<Button> = [];
+	var charButtons:Array<Button> = [];
+	var animListBox:VBox;
+	var charListBox:VBox;
+	var charFilterInput:TextArea;
+	var animFilterInput:TextArea;
+	var xNumInput:TextArea;
+	var yNumInput:TextArea;
+	var scaleNumInput:TextArea;
+	var gridSprite:FlxSprite;
+	var gridBtn:Button;
+	var bgm:flixel.sound.FlxSound = null;
+	var rightScroll:ScrollView = null;
+	var rightScrollTarget:Float = 0;
+	var rightScrollSmoothing:Bool = false;
+
+	var exitDialog:Array<Component> = [];
+	var spineImportDialog:Array<Component> = [];
+	var lastAnimKey:String = '';
+	var activeTitleLabel:Label;
+	var rSlider:HorizontalSlider;
+	var gSlider:HorizontalSlider;
+	var bSlider:HorizontalSlider;
 	// Set true right after a native file dialog closes; we then wait for the
 	// (stray) mouse press that "passes through" to be released before allowing a
 	// new canvas drag, so it doesn't grab a character or overwrite the inputs.
 	var awaitingMouseRelease:Bool = false;
 
-	var skinBtn:PsychUIButton;
-	var loopBtn:PsychUICheckBox;
+	var skinBtn:Button;
+	var loopBtn:CheckBox;
 	// Background-music toggle. When checked (default) the viewer loops
 	// romantic-smile.ogg with a fade-in as it enters; unchecking stops it.
-	var musicBtn:PsychUICheckBox;
+	var musicBtn:CheckBox;
 	// Smooth-zoom responsiveness. Higher = snappier glide. Used via
 	// 1 - exp(-rate * dt) so the feel is frame-rate independent.
 	var zoomSmoothRate:Float = 14;
-	var infoText:FlxText;
-	var hintText:FlxText;
-	// Bottom-left memory readout (shown in place of the hidden FPS counter).
-	var memText:FlxText;
+	var infoLabel:Label;
+	var hintLabel:Label;
+	var memLabel:Label;
 	var memPeak:Float = 0;
-	// Shows the currently selected animation layer (Spine track index).
-	var trackLabel:FlxText;
+	var trackLabel:Label;
 
 	var dragging:Bool = false;
 	var dragStartMouseX:Float = 0;
@@ -162,7 +187,9 @@ class SpineViewerState extends MusicBeatState
 
 		FlxG.mouse.visible = true;
 
+		EditorUITheme.init();
 		buildUI();
+		EditorUITheme.sync();
 
 		// Enter the viewer with looping background music and a fade-in.
 		startMusic();
@@ -170,8 +197,9 @@ class SpineViewerState extends MusicBeatState
 
 		fileHandler = new FileDialogHandler();
 
-		addTouchPad('LEFT_FULL', 'A_B_E');
-		addTouchPadCamera();
+		// 不启用 Psych 虚拟触控板：桌面触屏上它 alpha=0 不可见却仍会响应触摸，
+		// 把点选/滑动误判成方向键、A/B/E，导致角色漂移、误弹退出等 UI 错乱。
+		// 画布/UI 的触控统一交给 Flixel 鼠标事件与 HaxeUI 处理。
 
 		#if desktop
 		// Drag & drop a .atlas / .skel / .json file onto the window as a
@@ -186,10 +214,10 @@ class SpineViewerState extends MusicBeatState
 						skeletonInput.text = path;
 			else
 			{
-				showHint("拖入的文件类型不支持，请拖入 .atlas / .skel / .json 文件。");
+				showHint(Language.get('spine_err_drop_type'));
 				return;
 			}
-			showHint("已通过拖拽填入路径，点击 Add 加载。");
+			showHint(Language.get('spine_err_drop_ok'));
 		};
 		Application.current.window.onDropFile.add(dropHandler);
 		#end
@@ -203,10 +231,8 @@ class SpineViewerState extends MusicBeatState
 		dropHandler = null;
 		#end
 
-		// Stop the looping background music when leaving the viewer so it does
-		// not bleed into the next state.
-		if (FlxG.sound.music != null)
-			FlxG.sound.music.stop();
+		// 离开界面时立即停止流式背景音乐，避免串到其它 state
+		stopMusic(true);
 
 		if (fileHandler != null)
 		{
@@ -216,6 +242,7 @@ class SpineViewerState extends MusicBeatState
 		// 还原 FPS 计数器的可见性（恢复为 showFPS 设置）。
 		Main.forceHideFPS = false;
 		Main.updateFPSCounterVisibility();
+		clearUI();
 		characters = [];
 		activeChar = null;
 		super.destroy();
@@ -223,215 +250,436 @@ class SpineViewerState extends MusicBeatState
 
 	function buildUI():Void
 	{
-		var gameFont:String = Paths.font(UI_FONT);
+		var W:Float = FlxG.width;
+		var H:Float = FlxG.height;
+		var bodyH:Float = H - TOP_BAR_H - STATUS_H;
 
+		var root:Box = new Box();
+		root.width = W; root.height = H;
+		uiComponents.push(EditorUITheme.track(root));
 
-		// Top bar background. We hit-test against this sprite with
-		// FlxG.mouse.overlaps(topBar, uiCam) (mirroring the right-panel check)
-		// so clicks/drags on the top bar are never treated as canvas input.
-		topBar = new FlxSprite(0, 0);
-		topBar.makeGraphic(FlxG.width, TOP_BAR_H, FlxColor.BLACK);
-		topBar.alpha = 0.4;
-		topBar.cameras = [uiCam];
-		add(topBar);
+		// 画布棋盘网格（一次性烘焙，默认开启，便于查看透明区域）
+		gridSprite = new FlxSprite(0, TOP_BAR_H);
+		gridSprite.pixels = createGridBmp(Std.int(W), Std.int(bodyH));
+		gridSprite.visible = true;
+		gridSprite.scrollFactor.set();
+		add(gridSprite);
+		remove(gridSprite);
+		insert(0, gridSprite); // 网格位于角色画布之下
 
-		var y:Float = 6.0;
+		// ===== 顶部双行工具栏（20px 点阵字，完整标签不挤压） =====
+		var toolbar:Box = new Box();
+		toolbar.addClass('ed-toolbar');
+		toolbar.x = 0; toolbar.y = 0;
+		toolbar.width = W; toolbar.height = TOP_BAR_H;
+		root.addComponent(EditorUITheme.abs(toolbar));
 
-		// --- Atlas row ---
-		var atlasBtn:PsychUIButton = makeButton(10, y, 70, "Atlas", () -> openPicker("atlas"));
-		atlasInput = makeInput(85, y, INPUT_W, "path/to/char.atlas");
+		// 第一行：资源路径 + 预设读写
+		var row1:HBox = new HBox();
+		row1.x = 8; row1.y = 6;
+		row1.height = 32;
+		row1.horizontalSpacing = 6;
+		row1.verticalAlign = 'center';
+		toolbar.addComponent(EditorUITheme.abs(row1));
 
-		// --- Skeleton row (selective: .skel OR .json, user picks either) ---
-		var skelJsonBtn:PsychUIButton = makeButton(265, y, 80, "Skel/JSON", () -> openPicker("skeleton"));
-		skeletonInput = makeInput(350, y, INPUT_W, "path/to/char.skel or .json");
+		row1.addComponent(fixedLabel(Language.get('spine_atlas'), 56));
+		atlasInput = EditorUITheme.inputPlaceholder('path/to/char.atlas');
+		atlasInput.width = 270; atlasInput.height = 32;
+		row1.addComponent(atlasInput);
+		row1.addComponent(fixedButton(Language.get(#if android 'spine_browse_folder' #else 'spine_browse' #end), () -> openPicker('atlas'), 86, 32, 'ed-tab'));
 
-		// --- Action buttons ---
-		var loadBtn:PsychUIButton = makeButton(545, y, 80, "Add", addCharacter);
-		var loadPresetBtn:PsychUIButton = makeButton(640, y, 95, "Load", openPresetPicker);
-		var savePresetBtn:PsychUIButton = makeButton(735, y, 95, "Save", savePreset);
-		var delBtn:PsychUIButton = makeButton(845, y, 90, "Del Char", deleteActiveChar);
-		var resetBtn:PsychUIButton = makeButton(940, y, 80, "Reset", resetCamera);
-		var zoomOutBtn:PsychUIButton = makeButton(1025, y, 60, "Zoom-", () -> zoomActive(0.9));
-		var zoomInBtn:PsychUIButton = makeButton(1090, y, 60, "Zoom+", () -> zoomActive(1.1));
-		var backBtn:PsychUIButton = makeButton(FlxG.width - 80, y, 70, "Back", onBack);
+		row1.addComponent(fixedLabel(Language.get('spine_skel'), 52));
+		skeletonInput = EditorUITheme.inputPlaceholder('path/to/char.skel or .json');
+		skeletonInput.width = 270; skeletonInput.height = 32;
+		row1.addComponent(skeletonInput);
+		row1.addComponent(fixedButton(Language.get(#if android 'spine_browse_folder' #else 'spine_browse' #end), () -> openPicker('skeleton'), 86, 32, 'ed-tab'));
 
-		// --- Right panel: animation list ---
-		var panelX:Float = FlxG.width - PANEL_W;
-		// Y where the animation list begins. It sits below the RGB sliders,
-		// the layer stepper and the active-character navigation row.
-		animListTop = TOP_BAR_H + 308;
+		var sp1:Box = new Box(); sp1.percentWidth = 100;
+		row1.addComponent(sp1);
+		row1.addComponent(fixedButton(Language.get('spine_load_preset'), openPresetPicker, 132, 32, 'ed-tab'));
+		row1.addComponent(fixedButton(Language.get('spine_save_preset'), savePreset, 132, 32, 'ed-tab'));
 
-		// Semi-transparent panel background. The Spine characters live on the
-		// main camera (which renders first), so they always stay behind this
-		// uiCam panel.
-		animPanel = new FlxSprite(panelX, TOP_BAR_H);
-		animPanel.makeGraphic(PANEL_W, Math.floor(FlxG.height - TOP_BAR_H), FlxColor.BLACK);
-		animPanel.alpha = 0.45;
-		animPanel.cameras = [uiCam];
-		add(animPanel);
+		// 第二行：角色 / 视图操作
+		var row2:HBox = new HBox();
+		row2.x = 8; row2.y = 42;
+		row2.height = 32;
+		row2.horizontalSpacing = 6;
+		row2.verticalAlign = 'center';
+		toolbar.addComponent(EditorUITheme.abs(row2));
 
-		// Scrollbar for the animation list (hidden when the list fits).
-		animScrollBar = new FlxSprite(panelX + PANEL_W - 4, animListTop);
-		animScrollBar.makeGraphic(4, 20, FlxColor.GRAY);
-		animScrollBar.alpha = 0.8;
-		animScrollBar.cameras = [uiCam];
-		animScrollBar.visible = false;
-		add(animScrollBar);
+		row2.addComponent(fixedButton(Language.get('spine_add_char'), addCharacter, 150, 32, 'ed-tab active'));
+		row2.addComponent(fixedButton(Language.get('spine_delete'), deleteActiveChar, 90, 32, 'ed-tab danger'));
+		row2.addComponent(fixedLabel('|', 8, 'muted'));
+		row2.addComponent(fixedButton(Language.get('spine_reset_view'), resetCamera, 118, 32, 'ed-tab'));
+		row2.addComponent(fixedButton(Language.get('spine_zoom_out'), () -> zoomActive(0.9), 86, 32, 'ed-tab'));
+		row2.addComponent(fixedButton(Language.get('spine_zoom_in'), () -> zoomActive(1.1), 86, 32, 'ed-tab'));
+		gridBtn = fixedButton(Language.get('spine_grid'), toggleGrid, 84, 32, 'ed-tab active');
+		row2.addComponent(gridBtn);
+		row2.addComponent(fixedLabel('|', 8, 'muted'));
+		var globalToggles:HBox = new HBox();
+		globalToggles.horizontalSpacing = 8;
+		globalToggles.verticalAlign = 'center';
+		loopBtn = makeCheck(true, function(_) toggleLoop());
+		globalToggles.addComponent(loopBtn);
+		globalToggles.addComponent(EditorUITheme.label(Language.get('spine_loop')));
+		musicBtn = makeCheck(true, function(_) toggleMusic());
+		globalToggles.addComponent(musicBtn);
+		globalToggles.addComponent(EditorUITheme.label(Language.get('spine_music')));
+		row2.addComponent(globalToggles);
+		var sp2:Box = new Box(); sp2.percentWidth = 100;
+		row2.addComponent(sp2);
+		row2.addComponent(fixedButton(Language.get('spine_back'), requestExit, 90, 32, 'ed-tab'));
 
-		animTitle = new FlxText(panelX + 8, TOP_BAR_H + 8, PANEL_W - 16, "No Character", 16);
-		animTitle.setFormat(gameFont, 16, FlxColor.YELLOW, LEFT, OUTLINE, FlxColor.BLACK);
-		animTitle.cameras = [uiCam];
-		add(animTitle);
+		// ===== 左侧角色列表 + 过滤 =====
+		var leftPanel:Box = new Box();
+		leftPanel.addClass('ed-panel');
+		leftPanel.x = 0; leftPanel.y = TOP_BAR_H;
+		leftPanel.width = LEFT_W; leftPanel.height = bodyH;
+		root.addComponent(EditorUITheme.abs(leftPanel));
 
-		skinBtn = makeButton(panelX + 8, TOP_BAR_H + 34, PANEL_W - 16, "Skin: —", cycleSkin);
-		loopBtn = new PsychUICheckBox(panelX + 8, TOP_BAR_H + 64, "Loop", 60);
-		loopBtn.onClick = toggleLoop;
-		loopBtn.checked = true;
-		loopBtn.text.font = gameFont;
-		loopBtn.text.size = 16;
-		// FlxSpriteGroup bakes the group's world x/y into each child ONCE at
-		// add() time (preAdd), so children live in WORLD coordinates. To
-		// re-center the label after swapping the (taller) unifont we must
-		// offset from the group's world position — not from 0, or the text
-		// jumps to the top of the screen. The re-assignment below forces a
-		// height re-measure so the centering uses the new glyph metrics.
-		loopBtn.text.text = loopBtn.text.text;
-		loopBtn.text.x = loopBtn.x + loopBtn.box.width + 6;
-		loopBtn.text.y = loopBtn.y + (loopBtn.box.height - loopBtn.text.height) / 2;
-		loopBtn.cameras = [uiCam];
-		loopBtn.box.cameras = [uiCam];
-		loopBtn.text.cameras = [uiCam];
-		add(loopBtn);
+		leftPanel.addComponent(absAt(EditorUITheme.head(Language.get('spine_characters')), 8, 4));
+		charFilterInput = EditorUITheme.inputPlaceholder(Language.get('spine_filter_chars'));
+		charFilterInput.x = 6; charFilterInput.y = 36;
+		charFilterInput.width = LEFT_W - 12; charFilterInput.height = 32;
+		charFilterInput.registerEvent(haxe.ui.events.UIEvent.CHANGE, function(_) rebuildCharList());
+		leftPanel.addComponent(EditorUITheme.abs(charFilterInput));
 
-		// Background music toggle, sits to the right of the Loop checkbox on
-		// the same row. Checked by default: the viewer plays romantic-smile.ogg
-		// on loop (with a fade-in) when it opens; unchecking fades it out.
-		musicBtn = new PsychUICheckBox(panelX + 8 + 100, TOP_BAR_H + 64, "Music", 80);
-		musicBtn.onClick = toggleMusic;
-		musicBtn.checked = true;
-		musicBtn.text.font = gameFont;
-		musicBtn.text.size = 16;
-		musicBtn.text.text = musicBtn.text.text;
-		musicBtn.text.x = musicBtn.x + musicBtn.box.width + 6;
-		musicBtn.text.y = musicBtn.y + (musicBtn.box.height - musicBtn.text.height) / 2;
-		musicBtn.cameras = [uiCam];
-		musicBtn.box.cameras = [uiCam];
-		musicBtn.text.cameras = [uiCam];
-		add(musicBtn);
+		var leftScroll:ScrollView = EditorUITheme.scrollView(LEFT_W - 12, bodyH - 80);
+		leftScroll.x = 6; leftScroll.y = 74;
+		leftPanel.addComponent(EditorUITheme.abs(leftScroll));
+		charListBox = new VBox();
+		charListBox.width = LEFT_W - 26;
+		charListBox.verticalSpacing = 4;
+		leftScroll.addComponent(charListBox);
 
+		// ===== 右侧可折叠属性检查器：ScrollView + VBox 自动流式布局 =====
+		rightPanel = new Box();
+		rightPanel.addClass('ed-panel');
+		rightPanel.x = W - RIGHT_W; rightPanel.y = TOP_BAR_H;
+		rightPanel.width = RIGHT_W; rightPanel.height = bodyH;
+		root.addComponent(EditorUITheme.abs(rightPanel));
 
+		rightScroll = EditorUITheme.scrollView(RIGHT_W - 2, bodyH - 2);
+		rightScroll.x = 1; rightScroll.y = 1;
+		rightScroll.addClass('ed-right-scroll');
+		// 只允许纵向滚动；桌面端禁用鼠标拖拽滚动（仅滚轮/拖滚动条），
+		// 移动端用 HaxeUI 原生惯性触控滚动，避免与 Windows 的「触摸转鼠标」双路输入打架。
+		rightScroll.horizontalScrollPolicy = ScrollPolicy.NEVER;
+		rightScroll.verticalScrollPolicy = ScrollPolicy.AUTO;
+		#if mobile
+		rightScroll.scrollMode = ScrollMode.INERTIAL;
+		#else
+		rightScroll.scrollMode = ScrollMode.NORMAL;
+		#end
+		// 高优先级接管滚轮，改为逐帧 lerp 的平滑滚动（覆盖 HaxeUI 默认 50px 硬跳）
+		rightScroll.registerEvent(UIMouseEvent.MOUSE_WHEEL, function(e:UIMouseEvent) {
+			e.cancel();
+			if (!rightScrollSmoothing) { rightScrollTarget = rightScroll.vscrollPos; rightScrollSmoothing = true; }
+			rightScrollTarget = Math.max(0, Math.min(rightScroll.vscrollMax, rightScrollTarget - e.delta * 44));
+		}, Priority.HIGH);
+		// 手动拖拽滚动条时立即中止平滑目标，避免 update() 与拖动互相拉扯
+		rightScroll.registerEvent(UIMouseEvent.MOUSE_DOWN, function(_) rightScrollSmoothing = false, Priority.HIGH);
+		#if !mobile
+		// Windows 11 触屏默认被 SDL/Lime 转成普通鼠标事件（FlxG.touches 始终为空），
+		// 因此桌面端用「带阈值的拖动」同时覆盖触屏滑动与鼠标滚轮：
+		// 拖动超 10px 才滚动并清掉 HaxeUI 按下目标，避免抬手误触按钮；输入框/滚动条不参与。
+		var dragActive:Bool = false;
+		var dragMoved:Bool = false;
+		var dragStartY:Float = 0;
+		var dragLastY:Float = 0;
+		rightScroll.registerEvent(UIMouseEvent.MOUSE_DOWN, function(e:UIMouseEvent) {
+			dragActive = false;
+			var t:Component = e.target;
+			while (t != null && t != rightScroll)
+			{
+				if (t.hasTextInput() || Std.isOfType(t, haxe.ui.components.Scroll))
+					return;
+				t = t.parentComponent;
+			}
+			dragActive = true;
+			dragMoved = false;
+			dragStartY = e.screenY;
+			dragLastY = e.screenY;
+		}, Priority.HIGH);
+		rightScroll.registerEvent(UIMouseEvent.MOUSE_MOVE, function(e:UIMouseEvent) {
+			if (!dragActive || !e.buttonDown) { dragActive = false; return; }
+			if (!dragMoved && Math.abs(e.screenY - dragStartY) > 10)
+			{
+				dragMoved = true;
+				rightScrollSmoothing = false;
+				rightScrollTarget = rightScroll.vscrollPos;
+				@:privateAccess MouseHelper._mouseDownLeft = null;
+			}
+			if (dragMoved)
+			{
+				var dy:Float = e.screenY - dragLastY;
+				rightScrollTarget = Math.max(0, Math.min(rightScroll.vscrollMax, rightScrollTarget - dy));
+				rightScroll.vscrollPos = rightScrollTarget;
+			}
+			dragLastY = e.screenY;
+		}, Priority.HIGH);
+		rightScroll.registerEvent(UIMouseEvent.MOUSE_UP, function(_) dragActive = false, Priority.HIGH);
+		#end
+		rightPanel.addComponent(EditorUITheme.abs(rightScroll));
 
-		// Per-character RGB tint (0..1). Sliders live on the right panel, so
-		// overlaps(topBar/animPanel) keeps them from grabbing the canvas.
-		var rgbLabel:FlxText = new FlxText(panelX + 8, TOP_BAR_H + 94, PANEL_W - 16, "RGB Tint (active char)", 16);
-		rgbLabel.setFormat(gameFont, 16, FlxColor.CYAN, LEFT, OUTLINE, FlxColor.BLACK);
-		rgbLabel.cameras = [uiCam];
-		add(rgbLabel);
+		// 预留竖向滚动条宽度，杜绝内容触发横向滚动
+		var innerW:Float = RIGHT_W - 36;
+		var rightContent:VBox = new VBox();
+		rightContent.width = innerW;
+		rightContent.verticalSpacing = 6;
+		rightContent.padding = 4;
+		rightScroll.addComponent(rightContent);
 
-		rSlider = new PsychUISlider(panelX + 8, TOP_BAR_H + 112, (_) -> applyActiveRGB(), 1, 0, 1, PANEL_W - 16, FlxColor.RED);
-		gSlider = new PsychUISlider(panelX + 8, TOP_BAR_H + 162, (_) -> applyActiveRGB(), 1, 0, 1, PANEL_W - 16, FlxColor.LIME);
-		bSlider = new PsychUISlider(panelX + 8, TOP_BAR_H + 212, (_) -> applyActiveRGB(), 1, 0, 1, PANEL_W - 16, FlxColor.BLUE);
-		rSlider.label = "R";
-		gSlider.label = "G";
-		bSlider.label = "B";
-		for (s in [rSlider, gSlider, bSlider])
-		{
-			// The PsychUISlider picks its own font internally; switch it to the
-			// project unifont for consistency with the rest of the editor.
-			s.labelText.font = gameFont;
-			s.minText.font = gameFont;
-			s.maxText.font = gameFont;
-			s.valueText.font = gameFont;
-			s.cameras = [uiCam];
-			s.labelText.cameras = [uiCam];
-			s.minText.cameras = [uiCam];
-			s.maxText.cameras = [uiCam];
-			s.valueText.cameras = [uiCam];
-			add(s);
-		}
+		activeTitleLabel = EditorUITheme.label(Language.get('spine_no_character'), 'gold');
+		activeTitleLabel.width = innerW;
+		rightContent.addComponent(activeTitleLabel);
 
+		// Character 分节（Loop / Music 已移到顶部工具栏）
+		var charBody:Box = new Box();
+		charBody.x = 0; charBody.width = innerW; charBody.height = 100;
+		skinBtn = fixedButton(Language.get('spine_skin') + ': —', cycleSkin, innerW, 32);
+		charBody.addComponent(absAt(skinBtn, 0, 4));
+		var xyRow:HBox = new HBox();
+		xyRow.horizontalSpacing = 4;
+		xyRow.addComponent(fixedLabel('X', 22));
+		xNumInput = EditorUITheme.input('0'); xNumInput.width = 76; xNumInput.height = 30;
+		xNumInput.registerEvent(haxe.ui.events.UIEvent.CHANGE, function(_) applyTransformInputs());
+		xyRow.addComponent(xNumInput);
+		xyRow.addComponent(fixedLabel('Y', 22));
+		yNumInput = EditorUITheme.input('0'); yNumInput.width = 76; yNumInput.height = 30;
+		yNumInput.registerEvent(haxe.ui.events.UIEvent.CHANGE, function(_) applyTransformInputs());
+		xyRow.addComponent(yNumInput);
+		xyRow.addComponent(fixedLabel('S', 22));
+		scaleNumInput = EditorUITheme.input('1'); scaleNumInput.width = 62; scaleNumInput.height = 30;
+		scaleNumInput.registerEvent(haxe.ui.events.UIEvent.CHANGE, function(_) applyTransformInputs());
+		xyRow.addComponent(scaleNumInput);
+		charBody.addComponent(absAt(xyRow, 0, 44));
+		addSection(rightContent, Language.get('spine_section_character'), charBody);
 
-		// Layered animation (Spine tracks / "layers"): one character can play
-		// several animations at once by stacking them on separate tracks. The
-		// stepper picks which layer the next clicked animation goes onto;
-		// "Clr" clears that layer, "All" stops every layer.
-		var trackRowY:Float = TOP_BAR_H + 244;
-		makeButton(panelX + 8, trackRowY, 30, "-", decTrack);
-		makeButton(panelX + 8 + 34, trackRowY, 30, "+", incTrack);
-		trackLabel = new FlxText(panelX + 8 + 68, trackRowY + 5, 70, "Layer 0", 16);
-		trackLabel.setFormat(gameFont, 16, FlxColor.LIME, LEFT, OUTLINE, FlxColor.BLACK);
-		trackLabel.cameras = [uiCam];
-		add(trackLabel);
-		makeButton(panelX + 8 + 142, trackRowY, 44, "Clr", clearTrack);
-		makeButton(panelX + 8 + 190, trackRowY, 42, "All", clearAllTracks);
+		// RGB 分节
+		var rgbBody:Box = new Box();
+		rgbBody.x = 0; rgbBody.width = innerW; rgbBody.height = 104;
+		rSlider = makeRGBSlider('R', 0xFFE07A7A, 0, 4, innerW, rgbBody);
+		gSlider = makeRGBSlider('G', 0xFF7FD8A0, 0, 38, innerW, rgbBody);
+		bSlider = makeRGBSlider('B', 0xFF7FD8E8, 0, 72, innerW, rgbBody);
+		addSection(rightContent, Language.get('spine_section_rgb'), rgbBody);
 
-		// Active character navigation
-		var navY:Float = TOP_BAR_H + 276;
-		var halfW:Int = Std.int((PANEL_W - 24) / 2);
-		makeButton(panelX + 8, navY, halfW, "◀ Char", () -> cycleActiveChar(-1));
-		makeButton(panelX + 8 + halfW + 8, navY, halfW, "Char ▶", () -> cycleActiveChar(1));
+		// Layer 分节（- / + / Layer / Clr / All / ◀ Prev / Next ▶）
+		var layerBody:Box = new Box();
+		layerBody.x = 0; layerBody.width = innerW; layerBody.height = 82;
+		var trackRow:HBox = new HBox();
+		trackRow.horizontalSpacing = 4;
+		trackRow.addComponent(fixedButton('-', decTrack, 36, 30));
+		trackRow.addComponent(fixedButton('+', incTrack, 36, 30));
+		trackLabel = EditorUITheme.label(StringTools.replace(Language.get('spine_layer_label'), '{0}', '0'), 'green');
+		trackLabel.width = 88;
+		trackRow.addComponent(trackLabel);
+		trackRow.addComponent(fixedButton(Language.get('spine_clear_layer'), clearTrack, 56, 30));
+		trackRow.addComponent(fixedButton(Language.get('spine_clear_all'), clearAllTracks, 56, 30));
+		layerBody.addComponent(absAt(trackRow, 0, 4));
+		var navRow:HBox = new HBox();
+		navRow.horizontalSpacing = 6;
+		var halfNav:Int = Std.int((innerW - 6) / 2);
+		navRow.addComponent(fixedButton(Language.get('spine_prev_char'), () -> cycleActiveChar(-1), halfNav, 30, 'ed-tab'));
+		navRow.addComponent(fixedButton(Language.get('spine_next_char'), () -> cycleActiveChar(1), halfNav, 30, 'ed-tab'));
+		layerBody.addComponent(absAt(navRow, 0, 42));
+		addSection(rightContent, Language.get('spine_section_layer'), layerBody);
 
-		animTexts = [];
+		// Animations 分节：不再嵌套第二层 ScrollView，列表自然展开，整块右栏共用一个滚动条
+		var animBody:VBox = new VBox();
+		animBody.width = innerW;
+		animBody.verticalSpacing = 4;
+		animFilterInput = EditorUITheme.inputPlaceholder(Language.get('spine_search_anims'));
+		animFilterInput.width = innerW; animFilterInput.height = 32;
+		animFilterInput.registerEvent(haxe.ui.events.UIEvent.CHANGE, function(_) buildAnimList());
+		animBody.addComponent(animFilterInput);
+		animListBox = new VBox();
+		animListBox.width = innerW;
+		animListBox.verticalSpacing = 2;
+		animBody.addComponent(animListBox);
+		addSection(rightContent, Language.get('spine_section_animations'), animBody);
 
-		// --- Bottom info / hint ---
-		infoText = new FlxText(10, FlxG.height - 58, FlxG.width - PANEL_W - 20, "", 16);
-		infoText.setFormat(gameFont, 16, FlxColor.LIME, LEFT, OUTLINE, FlxColor.BLACK);
-		infoText.cameras = [uiCam];
-		add(infoText);
+		// ===== 底部状态栏 =====
+		var statusBar:Box = new Box();
+		statusBar.addClass('ed-status');
+		statusBar.x = 0; statusBar.y = H - STATUS_H;
+		statusBar.width = W; statusBar.height = STATUS_H;
+		root.addComponent(EditorUITheme.abs(statusBar));
 
-		// Bottom-left memory readout (the global FPS counter is hidden here,
-		// so surface RAM usage + peak ourselves). Sits just above infoText.
-		memText = new FlxText(10, FlxG.height - 76, FlxG.width - PANEL_W - 20, "", 16);
-		memText.setFormat(gameFont, 16, FlxColor.CYAN, LEFT, OUTLINE, FlxColor.BLACK);
-		memText.cameras = [uiCam];
-		memText.y = FlxG.height - memText.height - 8;
-		add(memText);
+		// 第一行：提示文本独占整行，避免被右侧内存/角色信息覆盖
+		hintLabel = EditorUITheme.label('', 'muted');
+		hintLabel.x = 12; hintLabel.y = 4;
+		hintLabel.width = W - 24;
+		statusBar.addComponent(EditorUITheme.abs(hintLabel));
 
-		hintText = new FlxText(10, TOP_BAR_H + 8, FlxG.width - PANEL_W - 20,
-			"选择 Atlas 与骨架文件（Skel/JSON 二选一，也可直接填写路径），点击 Add 加载角色。\n"
-			+ "可加载多个角色，点击角色选中它，右侧面板独立控制其动画/皮肤。\n"
-			+ "拖拽角色移动；拖空白处平移全部；滚轮 / [ ] 缩放光标下角色；方向键 / WASD 移动当前角色，R 重置。\n"
-			+ "Save 导出当前选中角色的预设（文件名默认用角色名）；Load 把预设里的单个角色追加进来。", 16);
-		hintText.setFormat(gameFont, 16, FlxColor.WHITE, LEFT, OUTLINE, FlxColor.BLACK);
-		hintText.cameras = [uiCam];
-		add(hintText);
+		// 第二行：内存信息在左、角色/动画信息靠右
+		var statusRow:HBox = new HBox();
+		statusRow.x = 12; statusRow.y = 32;
+		statusRow.width = W - 24;
+		statusRow.horizontalSpacing = 14;
+		statusRow.verticalAlign = 'center';
+		statusBar.addComponent(EditorUITheme.abs(statusRow));
+		memLabel = EditorUITheme.label('', 'cyan');
+		var sp:Box = new Box(); sp.percentWidth = 100;
+		infoLabel = EditorUITheme.label('', 'green');
+		statusRow.addComponent(memLabel);
+		statusRow.addComponent(sp);
+		statusRow.addComponent(infoLabel);
 
+		showHint(Language.get('spine_hint_intro'));
+		rebuildCharList();
+		buildAnimList();
 		updateInfo();
+		EditorUITheme.crisp(root);
+		EditorUITheme.sync();
 	}
 
-	function makeButton(x:Float, y:Float, w:Int, label:String, onClick:Void->Void):PsychUIButton
+	/** 在 VBox 内容容器中压入一个可折叠分节：标题按钮 + 内容体，VBox 自动排布 */
+	function addSection(parent:VBox, title:String, body:Box):Void
 	{
-		var btn:PsychUIButton = new PsychUIButton(x, y, label, onClick, w, 28);
-		// PsychUIButton defaults to the engine UI font; swap it for the project
-		// unifont so CJK glyphs render correctly. Use a dark-theme style to
-		// match the rest of the editor chrome.
-		btn.text.setFormat(Paths.font(UI_FONT), 16, FlxColor.WHITE, CENTER);
-		btn.normalStyle = {bgColor: 0xFF3a3a4a, textColor: FlxColor.WHITE, bgAlpha: 0.8};
-		btn.hoverStyle = {bgColor: 0xFF5a5a6e, textColor: FlxColor.WHITE, bgAlpha: 0.95};
-		btn.clickStyle = {bgColor: 0xFF20202c, textColor: FlxColor.WHITE, bgAlpha: 1};
-		btn.cameras = [uiCam];
-		btn.bg.cameras = [uiCam];
-		btn.text.cameras = [uiCam];
-		add(btn);
-		return btn;
+		var hdr:Button = null;
+		hdr = fixedButton(title + ' ▾', function() {
+			var collapsed:Bool = !body.hidden;
+			body.hidden = collapsed;
+			// VBox(VerticalLayout) 只跳过 includeInLayout=false 的子项，不认 hidden；
+			// 必须同步关掉布局占位，否则折叠后仍留下整块空白并把滚动范围撑大。
+			body.includeInLayout = !collapsed;
+			if (collapsed)
+			{
+				rightScrollSmoothing = false;
+				rightScrollTarget = 0;
+				if (rightScroll != null) rightScroll.vscrollPos = 0;
+			}
+			hdr.text = title + (collapsed ? ' ▸' : ' ▾');
+			EditorUITheme.sync();
+		}, Std.int(parent.width), 30, 'ed-section');
+		parent.addComponent(hdr);
+		parent.addComponent(body);
 	}
 
-
-
-	function makeInput(x:Float, y:Float, w:Int, placeholder:String):PsychUIInputText
+	function createGridBmp(w:Int, h:Int):BitmapData
 	{
-		var input:PsychUIInputText = new PsychUIInputText(x, y, w, "", 16);
-		// Use the project unifont for the editable text / placeholder.
-		input.textObj.font = Paths.font(UI_FONT);
-		input.cameras = [uiCam];
-		input.bg.cameras = [uiCam];
-		input.behindText.cameras = [uiCam];
-		input.textObj.cameras = [uiCam];
-		input.text = placeholder;
-		add(input);
-		return input;
+		var bmp = new BitmapData(w, h, true, 0x00000000);
+		var cell:Int = 32;
+		for (y in 0...Std.int(h / cell) + 1)
+		{
+			for (x in 0...Std.int(w / cell) + 1)
+			{
+				if ((x + y) % 2 == 0)
+					bmp.fillRect(new openfl.geom.Rectangle(x * cell, y * cell, cell, cell), 0x0CFFFFFF);
+			}
+		}
+		return bmp;
 	}
 
+	function toggleGrid():Void
+	{
+		if (gridSprite != null) gridSprite.visible = !gridSprite.visible;
+		if (gridBtn != null)
+		{
+			if (gridSprite.visible) gridBtn.addClass('active');
+			else gridBtn.removeClass('active');
+			EditorUITheme.sync();
+		}
+	}
+
+	var updatingTransformInputs:Bool = false;
+
+	/** 把当前角色的实时坐标/缩放回填到右侧数值栏（拖拽、键盘移动、缩放时同步） */
+	function syncTransformInputs():Void
+	{
+		if (activeChar == null || updatingTransformInputs || EditorUITheme.isTyping())
+			return;
+		var s = activeChar.sprite;
+		var nx:String = Std.string(Math.round(s.x));
+		var ny:String = Std.string(Math.round(s.y));
+		var ns:String = Std.string(Math.round(Math.abs(s.scaleX) * 100) / 100);
+		var changed:Bool = (xNumInput != null && xNumInput.text != nx)
+			|| (yNumInput != null && yNumInput.text != ny)
+			|| (scaleNumInput != null && scaleNumInput.text != ns);
+		if (!changed) return;
+		updatingTransformInputs = true;
+		if (xNumInput != null && xNumInput.text != nx) xNumInput.text = nx;
+		if (yNumInput != null && yNumInput.text != ny) yNumInput.text = ny;
+		if (scaleNumInput != null && scaleNumInput.text != ns) scaleNumInput.text = ns;
+		updatingTransformInputs = false;
+	}
+
+	/** 将右侧 X/Y/Scale 数值栏写回当前角色 */
+	function applyTransformInputs():Void
+	{
+		if (activeChar == null || updatingTransformInputs) return;
+		var nx:Float = Std.parseFloat(xNumInput.text);
+		var ny:Float = Std.parseFloat(yNumInput.text);
+		var ns:Float = Std.parseFloat(scaleNumInput.text);
+		if (!Math.isNaN(nx)) { activeChar.vX = nx; activeChar.sprite.x = nx; }
+		if (!Math.isNaN(ny)) { activeChar.vY = ny; activeChar.sprite.y = ny; }
+		if (!Math.isNaN(ns) && ns > 0)
+		{
+			activeChar.vMagX = ns; activeChar.vMagY = ns;
+			activeChar.sprite.scaleX = ns * (activeChar.sprite.flipX ? -1 : 1);
+			activeChar.sprite.scaleY = ns * (activeChar.sprite.flipY ? -1 : 1);
+		}
+	}
+
+	function absAt(comp:Component, x:Float, y:Float):Component
+	{
+		comp.x = x; comp.y = y;
+		return EditorUITheme.abs(comp);
+	}
+
+	function fixedLabel(text:String, w:Float, cls:String = ''):Label
+	{
+		var l:Label = EditorUITheme.label(text, cls);
+		l.width = w;
+		return l;
+	}
+
+	function fixedButton(text:String, cb:Void->Void, w:Float, h:Float, cls:String = ''):Button
+	{
+		var b:Button = EditorUITheme.button(text, cb, cls);
+		b.width = w; b.height = h;
+		return b;
+	}
+
+	function makeCheck(selected:Bool, cb:Bool->Void):CheckBox
+	{
+		var c:CheckBox = new CheckBox();
+		c.addClass('ed-checkbox');
+		c.allowFocus = false;
+		c.selected = selected;
+		c.registerEvent(haxe.ui.events.UIEvent.CHANGE, function(_) cb(c.selected));
+		return c;
+	}
+
+	function makeRGBSlider(prefix:String, color:Int, x:Float, y:Float, w:Float, parent:Box):HorizontalSlider
+	{
+		var row:HBox = new HBox();
+		row.horizontalSpacing = 6;
+		var lbl:Label = EditorUITheme.label(prefix);
+		lbl.color = color;
+		lbl.width = 18;
+		row.addComponent(lbl);
+		var s:HorizontalSlider = EditorUITheme.slider(1, function(_) applyActiveRGB());
+		s.width = w - 24;
+		s.height = 20;
+		row.addComponent(s);
+		parent.addComponent(absAt(row, x, y));
+		return s;
+	}
+
+	function clearUI():Void
+	{
+		for (c in uiComponents)
+		{
+			try haxe.ui.core.Screen.instance.removeComponent(c) catch (e:Dynamic) {}
+			try c.destroy() catch (e:Dynamic) {}
+		}
+		uiComponents = [];
+		exitDialog = [];
+		spineImportDialog = [];
+		EditorUITheme.clearFocus();
+	}
 
 	// ------------------------------------------------------------------
 	// File picking
@@ -449,6 +697,15 @@ class SpineViewerState extends MusicBeatState
 
 		pendingPicker = type;
 
+		#if android
+		// Android：SAF 目录选择器，把整个角色文件夹（atlas + skel/json + png）递归复制到缓存后再填路径
+		pendingPicker = null;
+		AndroidFilePicker.pickDirectoryToCache(function(dir:String) {
+			inputLockFrames = 12;
+			onAndroidFolderPicked(dir);
+		});
+		#end
+
 		#if (desktop || (js && html5))
 		try
 		{
@@ -462,16 +719,243 @@ class SpineViewerState extends MusicBeatState
 		catch (e:Dynamic)
 		{
 			fileHandler.completed = true;
-			showHint("无法打开文件选择窗口: " + e + "\n你也可以直接把文件拖拽到窗口，或手动填写路径。");
+			showHint(StringTools.replace(Language.get('spine_err_picker_open'), '{0}', Std.string(e)));
 		}
-		#else
-		// On targets without a system file dialog (e.g. Android), the user
-		// must type the absolute path directly into the input field.
+		#elseif !android
+		// 其它无系统文件对话框的目标：手动填写完整路径
 		pendingPicker = null;
-		showHint("当前平台不支持系统文件选择，请直接在输入框填写完整路径后点击 Add，或把文件放到可访问目录。");
+		showHint(Language.get('spine_no_picker'));
 		#end
 	}
 
+	#if android
+	/** 从 Android SAF 复制后的目录树里找出 .atlas 与 .skel/.json 并填入输入框 */
+	function onAndroidFolderPicked(dir:String):Void
+	{
+		if (dir == null)
+			return;
+		var atlases:Array<String> = [];
+		var skels:Array<String> = [];
+		var jsons:Array<String> = [];
+		findSpineFiles(dir, 0, function(p:String) {
+			var lower:String = p.toLowerCase();
+			if (lower.endsWith('.atlas')) atlases.push(p);
+			else if (lower.endsWith('.skel')) skels.push(p);
+			else if (lower.endsWith('.json')) jsons.push(p);
+		});
+		atlases.sort(function(a, b) return a < b ? -1 : (a > b ? 1 : 0));
+		skels.sort(function(a, b) return a < b ? -1 : (a > b ? 1 : 0));
+		jsons.sort(function(a, b) return a < b ? -1 : (a > b ? 1 : 0));
+
+		// 一个文件夹可能有多个角色：按「同目录 + 同名优先，.skel 优先于 .json」自动配对并全部导入
+		var usedSkels:Map<String, Bool> = new Map();
+		var pairs:Array<{atlas:String, skel:String}> = [];
+		for (atlas in atlases)
+		{
+			var aDir:String = dirname(atlas);
+			var base:String = stripExt(atlas).toLowerCase();
+			var matched:String = null;
+			for (s in skels)
+			{
+				if (usedSkels.exists(s) || dirname(s) != aDir) continue;
+				if (stripExt(s).toLowerCase() == base) { matched = s; break; }
+			}
+			if (matched == null)
+				for (s in skels)
+					if (!usedSkels.exists(s) && dirname(s) == aDir) { matched = s; break; }
+			if (matched == null)
+				for (s in jsons)
+					if (!usedSkels.exists(s) && dirname(s) == aDir) { matched = s; break; }
+			if (matched != null)
+			{
+				usedSkels.set(matched, true);
+				pairs.push({atlas: atlas, skel: matched});
+			}
+		}
+
+		if (atlases.length == 0)
+		{
+			showHint(Language.get('spine_import_no_atlas'));
+			return;
+		}
+		if (pairs.length == 0)
+		{
+			showHint(Language.get('spine_import_no_skel'));
+			return;
+		}
+
+		// 单组直接导入；多组弹选择列表，由玩家勾选要导入的一个或多个角色
+		if (pairs.length > 1)
+			showSpineFolderPicker(dir, pairs);
+		else
+			importSpinePairs(pairs);
+	}
+
+	#end
+
+	/** 把选中的 atlas/skel 配对全部加载进场景并刷新左右列表 */
+	function importSpinePairs(pairs:Array<{atlas:String, skel:String}>):Void
+	{
+		if (pairs.length == 0) return;
+		var loaded:Int = 0;
+		var lastPair:{atlas:String, skel:String} = pairs[0];
+		var lastChar:SpineCharacter = null;
+		for (pair in pairs)
+		{
+			var ch:SpineCharacter = buildCharacter(pair.atlas, pair.skel, null);
+			if (ch != null)
+			{
+				loaded++;
+				lastPair = pair;
+				lastChar = ch;
+			}
+		}
+		atlasInput.text = lastPair.atlas;
+		skeletonInput.text = lastPair.skel;
+		if (loaded > 0 && lastChar != null)
+		{
+			selectChar(lastChar);
+			rebuildCharList();
+			lastAnimKey = '';
+			buildAnimList();
+			updateInfo();
+			EditorUITheme.sync();
+			showHint(StringTools.replace(Language.get(loaded > 1 ? 'spine_import_multiple' : 'spine_import_ok'), '{0}', Std.string(loaded)));
+		}
+		else
+			showHint(Language.get('spine_err_load_failed'));
+	}
+
+	/** 文件夹内有多组骨骼时，弹列表让玩家单选或多选要导入的角色 */
+	function showSpineFolderPicker(dir:String, pairs:Array<{atlas:String, skel:String}>):Void
+	{
+		closeSpineFolderPicker();
+		var overlay:Box = new Box();
+		overlay.addClass('ed-overlay');
+		overlay.x = 0; overlay.y = 0;
+		overlay.width = FlxG.width; overlay.height = FlxG.height;
+		spineImportDialog.push(EditorUITheme.track(overlay));
+
+		var dlgW:Float = 620;
+		var dlgH:Float = 520;
+		var box:VBox = new VBox();
+		box.addClass('ed-panel');
+		box.padding = 16;
+		box.verticalSpacing = 10;
+		box.width = dlgW; box.height = dlgH;
+		box.x = (FlxG.width - dlgW) / 2;
+		box.y = (FlxG.height - dlgH) / 2;
+		box.addComponent(EditorUITheme.head(Language.get('spine_pick_title')));
+
+		var listScroll:ScrollView = EditorUITheme.scrollView(dlgW - 32, 350);
+		listScroll.horizontalScrollPolicy = ScrollPolicy.NEVER;
+		var listBox:VBox = new VBox();
+		listBox.width = dlgW - 46;
+		listBox.verticalSpacing = 4;
+		listScroll.addComponent(listBox);
+		box.addComponent(listScroll);
+
+		var checks:Array<CheckBox> = [];
+		for (pair in pairs)
+		{
+			var labelText:String = stripExt(pair.atlas);
+			var relDir:String = dirname(pair.atlas).substr(dir.length).replace('\\', '/');
+			if (relDir.length > 1) labelText += '  (' + relDir.substr(1) + ')';
+			var cb:CheckBox = new CheckBox();
+			cb.addClass('ed-checkbox');
+			cb.allowFocus = false;
+			cb.selected = false;
+			checks.push(cb);
+			var row:HBox = new HBox();
+			row.horizontalSpacing = 8;
+			row.verticalAlign = 'center';
+			row.addComponent(cb);
+			var lbl:Label = EditorUITheme.label(labelText);
+			lbl.width = dlgW - 110;
+			row.addComponent(lbl);
+			listBox.addComponent(row);
+		}
+
+		var confirmBtn:Button = fixedButton(StringTools.replace(Language.get('spine_pick_confirm'), '{0}', '0'), function() {}, 124, 36, 'ed-tab active');
+		function refreshConfirm():Void
+		{
+			var n:Int = 0;
+			for (cb in checks) if (cb.selected) n++;
+			confirmBtn.text = StringTools.replace(Language.get('spine_pick_confirm'), '{0}', Std.string(n));
+		}
+		for (cb in checks)
+			cb.registerEvent(haxe.ui.events.UIEvent.CHANGE, function(_) refreshConfirm());
+
+		var btnRow:HBox = new HBox();
+		btnRow.horizontalSpacing = 8;
+		btnRow.verticalAlign = 'center';
+		btnRow.addComponent(fixedButton(Language.get('spine_pick_all'), function() {
+			for (cb in checks) cb.selected = true;
+			refreshConfirm();
+		}, 92, 36, 'ed-tab'));
+		btnRow.addComponent(fixedButton(Language.get('spine_pick_none'), function() {
+			for (cb in checks) cb.selected = false;
+			refreshConfirm();
+		}, 92, 36, 'ed-tab'));
+		var sp:Box = new Box(); sp.percentWidth = 100;
+		btnRow.addComponent(sp);
+		btnRow.addComponent(fixedButton(Language.get('spine_cancel'), closeSpineFolderPicker, 92, 36, 'ed-tab'));
+		btnRow.addComponent(confirmBtn);
+		box.addComponent(btnRow);
+
+		confirmBtn.registerEvent(haxe.ui.events.MouseEvent.CLICK, function(_) {
+			var chosen:Array<{atlas:String, skel:String}> = [];
+			for (i in 0...checks.length)
+				if (checks[i].selected) chosen.push(pairs[i]);
+			if (chosen.length == 0)
+			{
+				showHint(Language.get('spine_pick_none_selected'));
+				return;
+			}
+			closeSpineFolderPicker();
+			importSpinePairs(chosen);
+		});
+
+		spineImportDialog.push(EditorUITheme.track(box));
+		EditorUITheme.crisp(box);
+		EditorUITheme.sync();
+	}
+
+	function closeSpineFolderPicker():Void
+	{
+		for (c in spineImportDialog)
+		{
+			uiComponents.remove(c);
+			try haxe.ui.core.Screen.instance.removeComponent(c) catch (e:Dynamic) {}
+			try c.destroy() catch (e:Dynamic) {}
+		}
+		spineImportDialog = [];
+		EditorUITheme.sync();
+	}
+
+	static function stripExt(p:String):String
+	{
+		var name:String = p.substring(p.lastIndexOf('/') + 1);
+		var dot:Int = name.lastIndexOf('.');
+		return dot > 0 ? name.substring(0, dot) : name;
+	}
+
+	static function findSpineFiles(dir:String, depth:Int, cb:String->Void):Void
+	{
+		if (depth > 6 || !sys.FileSystem.exists(dir)) return;
+		for (name in sys.FileSystem.readDirectory(dir))
+		{
+			var full:String = dir + '/' + name;
+			try
+			{
+				if (sys.FileSystem.isDirectory(full))
+					findSpineFiles(full, depth + 1, cb);
+				else
+					cb(full);
+			}
+			catch (e:Dynamic) {}
+		}
+	}
 	function onPickerComplete():Void
 	{
 		// The native dialog is closing; block the click that will "pass through"
@@ -488,7 +972,7 @@ class SpineViewerState extends MusicBeatState
 		{
 			case "atlas":
 				if (!lower.endsWith(".atlas"))
-					showHint("请选择 .atlas 文件。");
+					showHint(Language.get('spine_err_atlas_ext'));
 				else
 					atlasInput.text = path;
 			case "skeleton":
@@ -497,7 +981,7 @@ class SpineViewerState extends MusicBeatState
 				else if (lower.endsWith(".json"))
 					skeletonInput.text = path;
 				else
-					showHint("请选择 .skel 或 .json 骨架文件。");
+					showHint(Language.get('spine_err_skel_ext'));
 		}
 		pendingPicker = null;
 	}
@@ -525,6 +1009,15 @@ class SpineViewerState extends MusicBeatState
 		if (!fileHandler.completed)
 			fileHandler.completed = true;
 
+		#if android
+		// Android：SAF 选预设 JSON 并直接读取文本
+		AndroidFilePicker.pick('application/json', function(text:String, name:String) {
+			inputLockFrames = 12;
+			if (text == null) return;
+			loadPresetFromJson(text);
+		});
+		#end
+
 		#if (desktop || (js && html5))
 		try
 		{
@@ -536,21 +1029,21 @@ class SpineViewerState extends MusicBeatState
 		catch (e:Dynamic)
 		{
 			fileHandler.completed = true;
-			showHint("无法打开文件选择窗口: " + e + "\n你也可以把预设文件放到可访问目录后手动加载。");
+			showHint(StringTools.replace(Language.get('spine_err_preset_picker'), '{0}', Std.string(e)));
 		}
-		#else
+		#elseif !android
 		// On mobile there is no system file dialog; load the fixed preset file
 		// from the external storage directory instead.
 		#if sys
 		var p:String = StorageUtil.getExternalStorageDirectory() + 'saves/spine_preset.json';
 		if (!sys.FileSystem.exists(p))
 		{
-			showHint("未找到移动端预设文件:\n" + p);
+			showHint(StringTools.replace(Language.get('spine_err_mobile_preset_missing'), '{0}', p));
 			return;
 		}
 		loadPresetFromJson(sys.io.File.getContent(p));
 		#else
-		showHint("当前平台不支持预设导入，请使用桌面端。");
+		showHint(Language.get('spine_err_no_preset_platform'));
 		#end
 		#end
 	}
@@ -564,7 +1057,7 @@ class SpineViewerState extends MusicBeatState
 		var path:String = fileHandler.path.replace('\\', '/');
 		if (!path.toLowerCase().endsWith(".json"))
 		{
-			showHint("请选择 .json 预设文件。");
+			showHint(Language.get('spine_err_preset_json'));
 			return;
 		}
 		var str:String = fileHandler.data;
@@ -584,7 +1077,7 @@ class SpineViewerState extends MusicBeatState
 	{
 		if (activeChar == null)
 		{
-			showHint("请先选中一个角色（点击画布中的角色，或用 ◀/▶ 切换）后再导出预设。");
+			showHint(Language.get('spine_err_no_active_char'));
 			return;
 		}
 		var c = activeChar;
@@ -624,6 +1117,17 @@ class SpineViewerState extends MusicBeatState
 		var json:String = haxe.Json.stringify(def, '\t');
 		var defaultName:String = c.name + '.json';
 
+		#if android
+		// Android：SAF ACTION_CREATE_DOCUMENT 另存为 JSON
+		AndroidFilePicker.saveFile(defaultName, 'application/json', json, function(ok:Bool, uri:String) {
+			inputLockFrames = 12;
+			if (ok)
+				showHint(StringTools.replace(Language.get('spine_ok_preset_exported'), '{0}', c.name));
+			else
+				showHint(Language.get('spine_err_save_cancel'));
+		});
+		#end
+
 		#if (desktop || (js && html5))
 		try
 		{
@@ -636,22 +1140,22 @@ class SpineViewerState extends MusicBeatState
 		catch (e:Dynamic)
 		{
 			fileHandler.completed = true;
-			showHint("无法打开保存窗口: " + e);
+			showHint(StringTools.replace(Language.get('spine_err_save_open'), '{0}', Std.string(e)));
 		}
-		#else
+		#elseif !android
 		// Mobile: write to the external storage directory.
 		#if sys
 		try
 		{
 			StorageUtil.saveContent(defaultName, json, false);
-			showHint("预设已导出到移动存储的 saves/" + defaultName + "。");
+			showHint(StringTools.replace(Language.get('spine_err_preset_save_mobile'), '{0}', defaultName));
 		}
 		catch (e:Dynamic)
 		{
-			showHint("保存失败: " + Std.string(e));
+			showHint(StringTools.replace(Language.get('spine_err_save_fail'), '{0}', Std.string(e)));
 		}
 		#else
-		showHint("当前平台不支持预设导出，请使用桌面端。");
+		showHint(Language.get('spine_err_no_preset_export_platform'));
 		#end
 		#end
 	}
@@ -659,7 +1163,7 @@ class SpineViewerState extends MusicBeatState
 	function onPresetSaved():Void
 	{
 		inputLockFrames = 12;
-		showHint("角色预设已导出：" + (activeChar != null ? activeChar.name : "") + "。");
+		showHint(StringTools.replace(Language.get('spine_ok_preset_exported'), '{0}', (activeChar != null ? activeChar.name : "")));
 	}
 
 	function onPresetSaveCancel():Void
@@ -716,7 +1220,7 @@ class SpineViewerState extends MusicBeatState
 	{
 		if (str == null || str.length == 0)
 		{
-			showHint("预设内容为空，无法导入。");
+			showHint(Language.get('spine_err_preset_empty'));
 			return;
 		}
 		var parsed:Dynamic;
@@ -726,12 +1230,12 @@ class SpineViewerState extends MusicBeatState
 		}
 		catch (e:Dynamic)
 		{
-			showHint("预设文件解析失败: " + e);
+			showHint(StringTools.replace(Language.get('spine_err_preset_parse'), '{0}', Std.string(e)));
 			return;
 		}
 		if (parsed == null)
 		{
-			showHint("预设文件格式不正确。");
+			showHint(Language.get('spine_err_preset_format'));
 			return;
 		}
 
@@ -752,13 +1256,13 @@ class SpineViewerState extends MusicBeatState
 		}
 		else
 		{
-			showHint("预设文件格式不正确（缺少角色信息）。");
+			showHint(Language.get('spine_err_preset_no_chars'));
 			return;
 		}
 
 		if (defs.length == 0)
 		{
-			showHint("预设中没有任何可加载的角色。");
+			showHint(Language.get('spine_err_preset_zero'));
 			return;
 		}
 
@@ -774,7 +1278,7 @@ class SpineViewerState extends MusicBeatState
 
 		if (loaded.length == 0)
 		{
-			showHint("预设中的角色都加载失败，请检查文件路径是否正确。");
+			showHint(Language.get('spine_err_preset_all_failed'));
 			updateInfo();
 			return;
 		}
@@ -786,7 +1290,7 @@ class SpineViewerState extends MusicBeatState
 		if (last.currentAnim.length > 0)
 			playAnimation(last.currentAnim);
 		updateInfo();
-		showHint("已导入预设，成功加载 " + loaded.length + " 个角色（已追加到当前场景）。");
+		showHint(StringTools.replace(Language.get('spine_ok_preset_imported'), '{0}', Std.string(loaded.length)));
 	}
 
 	// ------------------------------------------------------------------
@@ -799,12 +1303,12 @@ class SpineViewerState extends MusicBeatState
 
 		if (atlasPath.length == 0 || atlasPath == "path/to/char.atlas")
 		{
-			showHint("请先选择或填写 Atlas 文件路径。");
+			showHint(Language.get('spine_err_need_atlas'));
 			return;
 		}
 		if (skeletonPath.length == 0 || skeletonPath == "path/to/char.skel or .json")
 		{
-			showHint("请选择或填写 Skel (.skel) 或 JSON (.json) 骨架文件路径。");
+			showHint(Language.get('spine_err_need_skel'));
 			return;
 		}
 
@@ -816,11 +1320,15 @@ class SpineViewerState extends MusicBeatState
 		var ch:SpineCharacter = buildCharacter(atlasPath, skeletonPath, null);
 		if (ch == null)
 			return;
-		hintText.visible = false;
+		hintLabel.visible = false;
 		selectChar(ch);
 		if (ch.animList.length > 0)
 			playAnimation(ch.animList[0]);
+		rebuildCharList();
+		lastAnimKey = '';
+		buildAnimList();
 		updateInfo();
+		EditorUITheme.sync();
 	}
 
 	// Returns true if a character with the given display name already exists in
@@ -832,6 +1340,65 @@ class SpineViewerState extends MusicBeatState
 			if (c.name == nm)
 				return true;
 		return false;
+	}
+
+	function canvasBounds():{x:Float, y:Float, w:Float, h:Float}
+	{
+		return {
+			x: LEFT_W,
+			y: TOP_BAR_H,
+			w: FlxG.width - LEFT_W - RIGHT_W,
+			h: FlxG.height - TOP_BAR_H - STATUS_H
+		};
+	}
+
+	/** 按实际渲染包围盒自动缩放并居中角色，避免不同骨架原点导致跑到右下角或几乎看不见 */
+	function fitCharacterToCanvas(c:SpineCharacter, staggerIndex:Int = 0):Void
+	{
+		if (c == null) return;
+		var s = c.sprite;
+		var cb = canvasBounds();
+		var b = s.skeleton.getBounds();
+
+		var slot:Int = staggerIndex % 9;
+		var staggerX:Float = ((slot % 3) - 1) * 70;
+		var staggerY:Float = (Std.int(slot / 3) - 1) * 45;
+		var targetX:Float = cb.x + cb.w / 2 + staggerX;
+		var targetY:Float = cb.y + cb.h / 2 + staggerY;
+
+		if (b == null || !Math.isFinite(b.width) || !Math.isFinite(b.height) || b.width <= 0 || b.height <= 0)
+		{
+			s.x = targetX; s.y = targetY;
+			c.vX = s.x; c.vY = s.y;
+			return;
+		}
+
+		var fit:Float = Math.min((cb.w * 0.72) / b.width, (cb.h * 0.76) / b.height);
+		fit = FlxMath.bound(fit, 0.05, 3.0);
+		s.scaleX = fit;
+		s.scaleY = fit;
+		s.skeleton.updateWorldTransform(Physics.update);
+
+		// 实际渲染顺序：顶点先按 skeleton.scale 缩放，再平移 (x + offsetX, y + offsetY)
+		var corners:Array<Array<Float>> = [
+			[b.x, b.y], [b.x + b.width, b.y],
+			[b.x + b.width, b.y + b.height], [b.x, b.y + b.height]
+		];
+		var minX:Float = Math.POSITIVE_INFINITY, maxX:Float = Math.NEGATIVE_INFINITY;
+		var minY:Float = Math.POSITIVE_INFINITY, maxY:Float = Math.NEGATIVE_INFINITY;
+		for (p in corners)
+		{
+			var tmp:Array<Float> = [p[0] * fit, p[1] * fit];
+			s.skeletonToHaxeWorldCoordinates(tmp);
+			if (tmp[0] < minX) minX = tmp[0];
+			if (tmp[0] > maxX) maxX = tmp[0];
+			if (tmp[1] < minY) minY = tmp[1];
+			if (tmp[1] > maxY) maxY = tmp[1];
+		}
+		s.x += targetX - (minX + maxX) / 2;
+		s.y += targetY - (minY + maxY) / 2;
+		c.vMagX = fit; c.vMagY = fit;
+		c.vX = s.x; c.vY = s.y;
 	}
 
 	/**
@@ -849,12 +1416,12 @@ class SpineViewerState extends MusicBeatState
 			#if sys
 			if (!sys.FileSystem.exists(atlasPath))
 			{
-				showHint("Atlas 文件不存在: " + atlasPath);
+				showHint(StringTools.replace(Language.get('spine_err_atlas_missing'), '{0}', atlasPath));
 				return null;
 			}
 			if (!sys.FileSystem.exists(skeletonPath))
 			{
-				showHint("骨架文件不存在: " + skeletonPath);
+				showHint(StringTools.replace(Language.get('spine_err_skel_missing'), '{0}', skeletonPath));
 				return null;
 			}
 			#end
@@ -896,10 +1463,9 @@ class SpineViewerState extends MusicBeatState
 			}
 			else
 			{
-				// Place the new character offset from the center so several of
-				// them don't fully overlap; the user can drag them apart.
-				sprite.x = FlxG.width / 2 + characters.length * 180;
-				sprite.y = FlxG.height * 0.55;
+				// 先归零，稍后按实际渲染包围盒自动缩放并居中到画布
+				sprite.x = 0;
+				sprite.y = 0;
 				sprite.scaleX = 1;
 				sprite.scaleY = 1;
 			}
@@ -1008,12 +1574,16 @@ class SpineViewerState extends MusicBeatState
 		ch.vX = sprite.x;
 		ch.vY = sprite.y;
 
+		// 新 Add 的角色按实际骨架包围盒自动适配并居中，不受骨架原点偏移影响
+		if (def == null)
+			fitCharacterToCanvas(ch, characters.length);
+
 		characters.push(ch);
 			return ch;
 		}
 		catch (e:Dynamic)
 		{
-			showHint("加载失败: " + Std.string(e));
+			showHint(StringTools.replace(Language.get('spine_err_load_failed'), '{0}', Std.string(e)));
 			trace("SpineViewerState.buildCharacter error: " + Std.string(e));
 			return null;
 		}
@@ -1023,9 +1593,9 @@ class SpineViewerState extends MusicBeatState
 	{
 		if (activeChar == null)
 			return;
-		var r:Float = rSlider.value;
-		var g:Float = gSlider.value;
-		var b:Float = bSlider.value;
+		var r:Float = (rSlider.value : Float);
+		var g:Float = (gSlider.value : Float);
+		var b:Float = (bSlider.value : Float);
 		activeChar.r = r;
 		activeChar.g = g;
 		activeChar.b = b;
@@ -1045,13 +1615,20 @@ class SpineViewerState extends MusicBeatState
 		if (gSlider != null) gSlider.value = c.g;
 		if (bSlider != null) bSlider.value = c.b;
 		applyActiveRGB();
-		buildAnimList();
 		if (skinBtn != null)
-			skinBtn.label = c.skinNames.length > 0 ? "Skin: " + c.skinNames[c.curSkin] : "Skin: —";
+			skinBtn.text = c.skinNames.length > 0 ? Language.get('spine_skin') + ": " + c.skinNames[c.curSkin] : Language.get('spine_skin') + ": —";
+		updatingTransformInputs = true;
+		if (xNumInput != null) xNumInput.text = Std.string(Math.round(c.sprite.x));
+		if (yNumInput != null) yNumInput.text = Std.string(Math.round(c.sprite.y));
+		if (scaleNumInput != null) scaleNumInput.text = Std.string(Math.round(Math.abs(c.sprite.scaleX) * 100) / 100);
+		updatingTransformInputs = false;
 		refreshAnimHighlights();
 		updateTrackLabel();
 		updateLoopCheckbox();
+		updateCharSelectionHighlight();
+		buildAnimList();
 		updateInfo();
+		EditorUITheme.sync();
 	}
 
 	function cycleActiveChar(dir:Int):Void
@@ -1081,86 +1658,129 @@ class SpineViewerState extends MusicBeatState
 			buildAnimList();
 			updateInfo();
 		}
+		rebuildCharList();
+		lastAnimKey = '';
+		buildAnimList();
+		updateInfo();
+		EditorUITheme.sync();
 	}
 
 	function buildAnimList():Void
 	{
-		// Remove and destroy the previous entries
-		for (txt in animTexts)
-		{
-			remove(txt);
-			txt.destroy();
-		}
-		animTexts = [];
-		animScroll = 0;
+		var filter:String = (animFilterInput != null) ? animFilterInput.text.trim().toLowerCase() : '';
+		var anims:Array<String> = (activeChar != null) ? activeChar.animList : [];
+		var key:String = (activeChar != null ? activeChar.name : '') + '|' + anims.join('|') + '|' + filter;
+		if (key == lastAnimKey && animListBox != null && animListBox.childComponents.length == animButtons.length)
+			return; // 选中同一角色且动画集合/筛选未变：不重建，避免闪烁与卡顿
+		lastAnimKey = key;
 
-		if (animTitle != null)
+		if (activeTitleLabel != null)
 		{
 			if (activeChar != null)
 			{
 				var idx:Int = characters.indexOf(activeChar);
-				animTitle.text = '${activeChar.name}  (${idx + 1}/${characters.length})';
+				activeTitleLabel.text = '${activeChar.name}  (${idx + 1}/${characters.length})';
 			}
 			else
-				animTitle.text = "No Character";
+				activeTitleLabel.text = Language.get('spine_no_character');
 		}
-
-		if (activeChar == null)
+		animListBox.removeAllComponents();
+		animButtons = [];
+		var maxChars:Int = Std.int((RIGHT_W - 52) / 10); // 20px Fusion Pixel 约 10px/字符
+		for (name in anims)
 		{
-			layoutAnimList();
+			if (filter.length > 0 && name.toLowerCase().indexOf(filter) < 0) continue;
+			var wrapped = wrapAnimName(name, maxChars);
+			var btn:Button = EditorUITheme.button(wrapped.text, function() playAnimation(name));
+			btn.id = name; // 保留完整动画名供高亮匹配，显示文本可为多行
+			btn.width = RIGHT_W - 36;
+			btn.height = 32 + (wrapped.lines - 1) * 20;
+			animListBox.addComponent(btn);
+			animButtons.push(btn);
+		}
+		refreshAnimHighlights();
+		EditorUITheme.crisp(animListBox);
+	}
+
+	/** 长动画名按宽度自动折行（优先在 '_' 处断开，最多 3 行），避免溢出右栏 */
+	function wrapAnimName(name:String, maxChars:Int):{text:String, lines:Int}
+	{
+		if (name.length <= maxChars || maxChars < 8)
+			return {text: name, lines: 1};
+		var out:Array<String> = [];
+		var rest:String = name;
+		while (rest.length > maxChars && out.length < 2)
+		{
+			var take:Int = maxChars;
+			var us:Int = rest.lastIndexOf('_', maxChars);
+			if (us >= Std.int(maxChars * 0.55)) take = us + 1;
+			out.push(rest.substr(0, take));
+			rest = rest.substr(take);
+		}
+		if (out.length < 3)
+			out.push(rest);
+		else
+			out[2] = out[2].substr(0, maxChars - 1) + '…';
+		return {text: out.join('\n'), lines: out.length};
+	}
+
+	function refreshAnimHighlights():Void
+	{
+		var active:Map<String, Bool> = new Map();
+		if (activeChar != null)
+			for (a in activeChar.trackAnims)
+				active.set(a, true);
+		for (btn in animButtons)
+		{
+			if (active.exists(btn.id)) btn.addClass('accent');
+			else btn.removeClass('accent');
+		}
+	}
+
+	/** 重建左侧角色列表（仅在角色增删或筛选文字变化时调用）；选中切换走增量高亮 */
+	function rebuildCharList():Void
+	{
+		var filter:String = (charFilterInput != null) ? charFilterInput.text.trim().toLowerCase() : '';
+		charListBox.removeAllComponents();
+		charButtons = [];
+		for (c in characters)
+		{
+			if (filter.length > 0 && c.name.toLowerCase().indexOf(filter) < 0) continue;
+			var isActive:Bool = (c == activeChar);
+			var btn:Button = EditorUITheme.button(c.name, function() selectChar(c), isActive ? 'accent' : '');
+			btn.width = LEFT_W - 26;
+			btn.height = 36;
+			charListBox.addComponent(btn);
+			charButtons.push(btn);
+		}
+		EditorUITheme.crisp(charListBox);
+	}
+
+	/** 增量更新选中态，不销毁/重建任何列表按钮 */
+	function updateCharSelectionHighlight():Void
+	{
+		var filter:String = (charFilterInput != null) ? charFilterInput.text.trim().toLowerCase() : '';
+		var visible:Int = 0;
+		for (c in characters)
+			if (filter.length == 0 || c.name.toLowerCase().indexOf(filter) >= 0)
+				visible++;
+		// 数量不一致说明有角色被新增（如「加载预设」）/删除但列表未重建，必须补一次全量重建
+		if (visible != charButtons.length)
+		{
+			rebuildCharList();
 			return;
 		}
-
-		var gameFont:String = Paths.font(UI_FONT);
-		var panelX:Float = FlxG.width - PANEL_W + 8;
-		for (i in 0...activeChar.animList.length)
+		var idx:Int = 0;
+		for (c in characters)
 		{
-			var name:String = activeChar.animList[i];
-			var txt:FlxText = new FlxText(panelX, animListTop + i * 22, PANEL_W - 16, name, 16);
-			txt.setFormat(gameFont, 16, FlxColor.WHITE, LEFT, OUTLINE, FlxColor.BLACK);
-			txt.cameras = [uiCam];
-			add(txt);
-			animTexts.push(txt);
+			if (filter.length > 0 && c.name.toLowerCase().indexOf(filter) < 0) continue;
+			if (idx < charButtons.length)
+			{
+				if (c == activeChar) charButtons[idx].addClass('accent');
+				else charButtons[idx].removeClass('accent');
+			}
+			idx++;
 		}
-
-		layoutAnimList();
-	}
-
-	// Position the animation entries inside the right panel and clip any that
-	// fall outside it, so a long list scrolls instead of overflowing.
-	function layoutAnimList():Void
-	{
-		var panelTop:Float = animListTop;
-		var panelBottom:Float = FlxG.height - 10;
-		var visibleHeight:Float = panelBottom - panelTop;
-		var totalHeight:Float = animTexts.length * 22;
-		var maxScroll:Float = Math.max(0, totalHeight - visibleHeight);
-		animScroll = FlxMath.bound(animScroll, 0, maxScroll);
-
-		for (i in 0...animTexts.length)
-		{
-			var txt:FlxText = animTexts[i];
-			var y:Float = panelTop + i * 22 - animScroll;
-			txt.y = y;
-			txt.visible = (y + 22 > panelTop) && (y < panelBottom);
-		}
-
-		// Scrollbar reflecting the current scroll position
-		if (animScrollBar != null)
-		{
-			var barH:Float = maxScroll > 0 ? Math.max(20, visibleHeight * (visibleHeight / totalHeight)) : 20;
-			var barY:Float = panelTop + (maxScroll > 0 ? (animScroll / maxScroll) * (visibleHeight - barH) : 0);
-			animScrollBar.scale.y = barH / 20;
-			animScrollBar.setPosition(FlxG.width - PANEL_W + PANEL_W - 4, barY);
-			animScrollBar.visible = (maxScroll > 0);
-		}
-	}
-
-	// Scroll the animation list with the mouse wheel (clamped + relaid out).
-	function scrollAnimList(wheel:Int):Void
-	{
-		animScroll += wheel * 22;
-		layoutAnimList();
 	}
 
 	function playAnimation(name:String):Void
@@ -1179,7 +1799,7 @@ class SpineViewerState extends MusicBeatState
 			activeChar.currentAnim = name;
 		// Loop is per-layer: use whatever the Loop checkbox shows for the
 		// current layer (it mirrors this layer's stored flag), and remember it.
-		var loop:Bool = loopBtn != null ? loopBtn.checked : trackLooping(activeChar, track);
+		var loop:Bool = loopBtn != null ? loopBtn.selected : trackLooping(activeChar, track);
 		activeChar.trackLoops.set(track, loop);
 		activeChar.sprite.state.setAnimation(track, anim, loop);
 		refreshAnimHighlights();
@@ -1201,7 +1821,7 @@ class SpineViewerState extends MusicBeatState
 	{
 		if (loopBtn == null || activeChar == null)
 			return;
-		loopBtn.checked = trackLooping(activeChar, activeChar.currentTrack);
+		loopBtn.selected = trackLooping(activeChar, activeChar.currentTrack);
 	}
 
 	function cycleSkin():Void
@@ -1212,7 +1832,7 @@ class SpineViewerState extends MusicBeatState
 		var name:String = activeChar.skinNames[activeChar.curSkin];
 		activeChar.sprite.skeleton.skinName = name;
 		activeChar.sprite.skeleton.setSlotsToSetupPose();
-		skinBtn.label = "Skin: " + name;
+		skinBtn.text = Language.get('spine_skin') + ": " + name;
 	}
 
 	function toggleLoop():Void
@@ -1223,43 +1843,71 @@ class SpineViewerState extends MusicBeatState
 		// just read back the new state instead of flipping it ourselves.
 		// Loop is per-layer: only affect the currently selected layer.
 		var track:Int = activeChar.currentTrack;
-		activeChar.trackLoops.set(track, loopBtn.checked);
+		activeChar.trackLoops.set(track, loopBtn.selected);
 		// Keep the base value in sync with layer 0 so it acts as the default
 		// for any layer that hasn't been touched yet.
 		if (track == 0)
-			activeChar.looping = loopBtn.checked;
+			activeChar.looping = loopBtn.selected;
 		// Apply live to the animation currently on that layer, if any, without
 		// restarting it.
 		var entry = activeChar.sprite.state.getCurrent(track);
 		if (entry != null)
-			entry.loop = loopBtn.checked;
+			entry.loop = loopBtn.selected;
 	}
 
 	// --- Background music ------------------------------------------------
 
-	// Start (or restart) the looping background track with a fade-in. Used both
-	// on state entry and when the Music checkbox is (re)checked.
+	// Start (or restart) the looping background track in streaming mode at 10% of
+	// the in-game master volume. update() tracks FlxG.sound.volume / muted every
+	// frame so the ratio stays exact even if the player changes volume in-game.
+	// FlxG.sound.load(url=...) uses FlxSound.loadStream and loadHelper, and
+	// persist=false ensures the sound never leaks into other states.
+	static inline var BGM_VOLUME_RATIO:Float = 0.1;
+
 	function startMusic():Void
 	{
-		if (musicBtn == null || !musicBtn.checked)
+		if (musicBtn == null || !musicBtn.selected)
 			return;
-		// Stop anything already on the music channel to avoid stacking.
-		if (FlxG.sound.music != null)
-			FlxG.sound.music.stop();
-		// romantic-smile.ogg lives at assets/shared/music/. Volume starts at 0
-		// and ramps to full over ~2s for the requested fade-in.
-		FlxG.sound.playMusic(Paths.music('romantic-smile'), 0, true);
-		FlxG.sound.music.fadeIn(2, 0, 0.4);
+		stopMusic(true, false);
+
+		var path:String = Paths.getPath('music/romantic-smile.${Paths.SOUND_EXT}', openfl.utils.AssetType.SOUND, null, true);
+		if (path == null || path.length == 0)
+			return;
+
+		bgm = FlxG.sound.load(null, 0, true, FlxG.sound.defaultMusicGroup, false, false, path, null, function() {
+			if (bgm != null)
+			{
+				bgm.volume = 0; // 由 update() 平滑逼近 主音量 × 10%
+				bgm.play();
+			}
+		});
+		if (bgm != null)
+		{
+			bgm.persist = false;
+			FlxG.sound.music = bgm;
+		}
 	}
 
-	// Fade the music out and stop it (Music checkbox unchecked).
-	function stopMusic():Void
+	// Fade the music out and stop it (Music checkbox unchecked / state exit).
+	// 退出时必须恢复一个有效的 FlxG.sound.music：MasterEditorMenu.update() 和
+	// MainMenuState.update() 都会直接访问 FlxG.sound.music.volume，为 null 会崩溃。
+	function stopMusic(immediate:Bool = false, restoreMenu:Bool = true):Void
 	{
-		if (FlxG.sound.music != null)
+		var m:flixel.sound.FlxSound = bgm;
+		bgm = null;
+		if (m != null)
 		{
-			var m:flixel.sound.FlxSound = FlxG.sound.music;
-			m.fadeOut(0.5, 0, (_) -> m.stop());
+			if (immediate) m.stop();
+			else m.fadeOut(0.4, 0, (_) -> m.stop());
 		}
+		else if (FlxG.sound.music != null)
+		{
+			var prev:flixel.sound.FlxSound = FlxG.sound.music;
+			if (immediate) prev.stop();
+			else prev.fadeOut(0.4, 0, (_) -> prev.stop());
+		}
+		if (immediate && restoreMenu)
+			FlxG.sound.playMusic(Paths.menuMusicAudio(), 0, true);
 	}
 
 	// Music checkbox toggle: play (with fade-in) or stop (with fade-out).
@@ -1267,7 +1915,7 @@ class SpineViewerState extends MusicBeatState
 	{
 		if (musicBtn == null)
 			return;
-		if (musicBtn.checked)
+		if (musicBtn.selected)
 			startMusic();
 		else
 			stopMusic();
@@ -1333,25 +1981,7 @@ class SpineViewerState extends MusicBeatState
 	{
 		if (trackLabel == null || activeChar == null)
 			return;
-		trackLabel.text = "Layer " + activeChar.currentTrack;
-	}
-
-	// Re-tint the animation list so every animation that is currently playing
-	// on some layer is highlighted.
-	function refreshAnimHighlights():Void
-	{
-		var active:Map<String, Bool> = new Map();
-		if (activeChar != null)
-		{
-			for (a in activeChar.trackAnims)
-				active.set(a, true);
-		}
-		for (txt in animTexts)
-		{
-			var on:Bool = active.exists(txt.text);
-			txt.color = on ? FlxColor.YELLOW : FlxColor.WHITE;
-			txt.borderColor = on ? FlxColor.RED : FlxColor.BLACK;
-		}
+		trackLabel.text = StringTools.replace(Language.get('spine_layer_label'), '{0}', Std.string(activeChar.currentTrack));
 	}
 
 	// ------------------------------------------------------------------
@@ -1366,19 +1996,8 @@ class SpineViewerState extends MusicBeatState
 		FlxG.camera.scroll.set(0, 0);
 		if (activeChar != null)
 		{
-			// Reset the scale magnitude to 1, keeping the flip (the sign is
-			// taken from the flipX/flipY booleans and re-applied every frame in
-			// update()). This also fixes the old "Reset wipes the flip" quirk.
-			activeChar.sprite.scaleX = activeChar.sprite.flipX ? -1 : 1;
-			activeChar.sprite.scaleY = activeChar.sprite.flipY ? -1 : 1;
-			activeChar.sprite.x = FlxG.width / 2;
-			activeChar.sprite.y = FlxG.height * 0.55;
-			// Retarget the smooth-zoom goals too, so the sprite doesn't glide
-			// back to its pre-reset pose.
-			activeChar.vMagX = 1;
-			activeChar.vMagY = 1;
-			activeChar.vX = activeChar.sprite.x;
-			activeChar.vY = activeChar.sprite.y;
+			// 按实际包围盒自动适配并居中到画布（保留 flip 标志，update() 会重新应用符号）
+			fitCharacterToCanvas(activeChar, 0);
 			// Reset per-character RGB tint to white, and sync the sliders.
 			activeChar.r = activeChar.g = activeChar.b = 1;
 			var col = activeChar.sprite.skeleton.color;
@@ -1568,35 +2187,18 @@ class SpineViewerState extends MusicBeatState
 
 	function isOverUI(px:Float, py:Float):Bool
 	{
-		// Mirror the right-panel wheel check: hit-test against the actual UI
-		// sprites so the top bar and right panel are never treated as canvas
-		// (no accidental character grab / input overwrite while using the UI).
-		if (topBar != null && FlxG.mouse.overlaps(topBar, uiCam))
-			return true;
-		if (animPanel != null && FlxG.mouse.overlaps(animPanel, uiCam))
-			return true;
+		// 四区编辑器边框：工具栏 / 左侧角色列表 / 右侧检查器 / 底部状态栏
+		if (py <= TOP_BAR_H) return true;
+		if (py >= FlxG.height - STATUS_H) return true;
+		if (px <= LEFT_W) return true;
+		if (px >= FlxG.width - RIGHT_W) return true;
 		return false;
-	}
-
-	// The animation list only occupies the right panel BELOW the active-
-	// character navigation row (the ◀ Char / Char ▶ buttons, which sit just
-	// above animListTop). Clicks above that line — on the skin/loop/RGB area
-	// or the nav buttons themselves — must never be treated as an animation
-	// pick.
-	function isOverAnimList(px:Float, py:Float):Bool
-	{
-		if (animPanel == null)
-			return false;
-		var px0:Float = animPanel.x;
-		if (px < px0 || px > px0 + PANEL_W)
-			return false;
-		return (py >= animListTop && py <= FlxG.height);
 	}
 
 	function updateCamera(elapsed:Float):Void
 	{
 		// Keyboard pan (skip while typing in an input field) — moves the active char
-		var typing:Bool = (PsychUIInputText.focusOn != null);
+		var typing:Bool = EditorUITheme.isTyping();
 		var panSpeed:Float = 600 * elapsed; // screen pixels; camera stays at zoom 1
 		if (!typing && activeChar != null)
 		{
@@ -1606,41 +2208,13 @@ class SpineViewerState extends MusicBeatState
 			if (controls.UI_UP || FlxG.keys.pressed.W) s.y -= panSpeed;
 			if (controls.UI_DOWN || FlxG.keys.pressed.S) s.y += panSpeed;
 
-			if (FlxG.keys.justPressed.MINUS || FlxG.keys.justPressed.LBRACKET)
-				zoomActive(0.9);
-			if (FlxG.keys.justPressed.PLUS || FlxG.keys.justPressed.RBRACKET)
-				zoomActive(1.1);
 			if (FlxG.keys.justPressed.R)
 				resetCamera();
 		}
 
-		// TouchPad pan (mobile) — moves the active char
-		if (touchPad != null && activeChar != null)
-		{
-			var s = activeChar.sprite;
-			if (touchPad.buttonLeft.pressed) s.x -= panSpeed;
-			if (touchPad.buttonRight.pressed) s.x += panSpeed;
-			if (touchPad.buttonUp.pressed) s.y -= panSpeed;
-			if (touchPad.buttonDown.pressed) s.y += panSpeed;
-		if (touchPad.buttonA.justPressed) zoomActive(1.1);
-		if (touchPad.buttonB.justPressed) zoomActive(0.9);
-		}
-
-		// Mouse wheel: scroll the animation list when over the right panel,
-		// otherwise zoom the character under the cursor (or the active one).
-		if (FlxG.mouse.wheel != 0)
-		{
-			if (FlxG.mouse.overlaps(animPanel, uiCam))
-				scrollAnimList(FlxG.mouse.wheel);
-			else
-			{
-				var c:SpineCharacter = charUnderMouse();
-				if (c == null)
-					c = activeChar;
-				if (c != null)
-					zoomChar(c, Math.pow(1.1, FlxG.mouse.wheel), FlxG.mouse.x, FlxG.mouse.y);
-			}
-		}
+		// Ctrl + 鼠标滚轮：缩放当前选中角色；普通滚轮不再缩放（右栏滚轮由 ScrollView 接管）
+		if (FlxG.mouse.wheel != 0 && FlxG.keys.pressed.CONTROL && activeChar != null)
+			zoomActive(Math.pow(1.12, FlxG.mouse.wheel));
 
 		// Drag to move: a specific character if one was grabbed, else pan all.
 		var mx:Float = FlxG.mouse.x;
@@ -1717,42 +2291,22 @@ class SpineViewerState extends MusicBeatState
 					c.dragStartY = c.sprite.y;
 				}
 			}
-			else if (activeChar != null)
-			{
-				// Only pick an animation when the click lands inside the list
-				// band (below the ◀ Char / Char ▶ buttons). This keeps clicks
-				// on the skin/loop/RGB/nav controls from selecting an animation,
-				// and we also skip entries that are scrolled off (visible=false)
-				// so hidden items can no longer be triggered by a stray overlap.
-				if (isOverAnimList(mx, my))
-				{
-					for (txt in animTexts)
-					{
-						if (txt.visible && FlxG.mouse.overlaps(txt, uiCam))
-						{
-							playAnimation(txt.text);
-							break;
-						}
-					}
-				}
-			}
 		}
 
-		// Back / blur input
-		if (controls.BACK)
+		// 返回/退出：BACKSPACE 只用于文本编辑，绝不触发退出；ESC / 手柄 B 走带提示的 requestExit
+		if (spineImportDialog.length > 0)
 		{
-			if (PsychUIInputText.focusOn != null)
-				PsychUIInputText.focusOn = null;
-			else
-			{
-				onBack();
-				return;
-			}
+			if (FlxG.keys.justPressed.ESCAPE || FlxG.gamepads.anyJustPressed(B))
+				closeSpineFolderPicker();
 		}
-		if (touchPad != null && touchPad.buttonE.justPressed)
+		else if (exitDialog.length > 0)
 		{
-			onBack();
-			return;
+			if (FlxG.keys.justPressed.ESCAPE)
+				closeExitDialog();
+		}
+		else if (FlxG.keys.justPressed.ESCAPE || FlxG.gamepads.anyJustPressed(B))
+		{
+			requestExit();
 		}
 
 		updateCamera(elapsed);
@@ -1774,10 +2328,93 @@ class SpineViewerState extends MusicBeatState
 			s.scaleX = magX * (s.flipX ? -1 : 1);
 			s.scaleY = magY * (s.flipY ? -1 : 1);
 		}
+		syncTransformInputs();
+
+		// 右栏平滑滚轮：逐帧逼近目标位置
+		if (rightScrollSmoothing && rightScroll != null)
+		{
+			rightScrollTarget = Math.max(0, Math.min(rightScroll.vscrollMax, rightScrollTarget));
+			var k:Float = 1 - Math.exp(-14 * elapsed);
+			rightScroll.vscrollPos = FlxMath.lerp(rightScroll.vscrollPos, rightScrollTarget, k);
+			if (Math.abs(rightScroll.vscrollPos - rightScrollTarget) < 0.5)
+			{
+				rightScroll.vscrollPos = rightScrollTarget;
+				rightScrollSmoothing = false;
+			}
+		}
+
+		// 背景音乐始终跟随游戏主音量 × 10%，并在主音量变化时实时生效
+		if (bgm != null)
+		{
+			var targetVol:Float = (FlxG.sound.muted ? 0 : FlxG.sound.volume) * BGM_VOLUME_RATIO;
+			bgm.volume = FlxMath.lerp(bgm.volume, targetVol, 1 - Math.exp(-6 * elapsed));
+		}
 
 		updateMemText();
 		updateInfo();
 		super.update(elapsed);
+	}
+
+	function requestExit():Void
+	{
+		if (exitDialog.length > 0)
+		{
+			closeExitDialog();
+			return;
+		}
+		if (characters.length == 0)
+		{
+			onBack();
+			return;
+		}
+		showExitConfirm();
+	}
+
+	function showExitConfirm():Void
+	{
+		closeExitDialog();
+		var overlay:Box = new Box();
+		overlay.addClass('ed-overlay');
+		overlay.x = 0; overlay.y = 0;
+		overlay.width = FlxG.width; overlay.height = FlxG.height;
+		exitDialog.push(EditorUITheme.track(overlay));
+
+		var dlgW:Float = 440;
+		var box:VBox = new VBox();
+		box.addClass('ed-panel');
+		box.padding = 20;
+		box.verticalSpacing = 18;
+		box.width = dlgW;
+		box.x = (FlxG.width - dlgW) / 2;
+		box.addComponent(EditorUITheme.head(Language.get('spine_exit_title')));
+		box.addComponent(EditorUITheme.label(Language.get('spine_exit_body')));
+
+		var row:HBox = new HBox();
+		row.horizontalSpacing = 10;
+		var sp:Box = new Box(); sp.percentWidth = 100;
+		row.addComponent(sp);
+		row.addComponent(fixedButton(Language.get('spine_cancel'), closeExitDialog, 100, 34, 'ed-tab'));
+		row.addComponent(fixedButton(Language.get('spine_confirm'), function() {
+			closeExitDialog();
+			onBack();
+		}, 100, 34, 'ed-tab danger'));
+		box.addComponent(row);
+		box.y = (FlxG.height - 160) / 2;
+		exitDialog.push(EditorUITheme.track(box));
+		EditorUITheme.crisp(box);
+		EditorUITheme.sync();
+	}
+
+	function closeExitDialog():Void
+	{
+		for (c in exitDialog)
+		{
+			uiComponents.remove(c);
+			try haxe.ui.core.Screen.instance.removeComponent(c) catch (e:Dynamic) {}
+			try c.destroy() catch (e:Dynamic) {}
+		}
+		exitDialog = [];
+		EditorUITheme.sync();
 	}
 
 	function onBack():Void
@@ -1790,7 +2427,7 @@ class SpineViewerState extends MusicBeatState
 	// ------------------------------------------------------------------
 	function updateInfo():Void
 	{
-		if (infoText == null)
+		if (infoLabel == null)
 			return;
 		var n:Int = characters.length;
 		var idx:Int = activeChar != null ? characters.indexOf(activeChar) : -1;
@@ -1814,15 +2451,15 @@ class SpineViewerState extends MusicBeatState
 				animStr = parts.join("  ");
 			}
 		}
-		infoText.text = charInfo + 'Zoom: ${zoomPct}%   Anim: ${animStr}   Skin: ${skin}';
+		infoLabel.text = charInfo + 'Zoom: ${zoomPct}%   Anim: ${animStr}   Skin: ${skin}';
 	}
 
 	function showHint(msg:String):Void
 	{
-		if (hintText != null)
+		if (hintLabel != null)
 		{
-			hintText.text = msg;
-			hintText.visible = true;
+			hintLabel.text = msg;
+			hintLabel.visible = true;
 		}
 	}
 
@@ -1830,12 +2467,12 @@ class SpineViewerState extends MusicBeatState
 	// seen since entering this state (mirrors the FPS counter's mempeak line).
 	function updateMemText():Void
 	{
-		if (memText == null)
+		if (memLabel == null)
 			return;
 		var bytes:Float = getMemBytes();
 		if (bytes > memPeak)
 			memPeak = bytes;
-		memText.text = 'RAM: ' + flixel.util.FlxStringUtil.formatBytes(bytes)
+		memLabel.text = 'RAM: ' + flixel.util.FlxStringUtil.formatBytes(bytes)
 			+ '   Peak: ' + flixel.util.FlxStringUtil.formatBytes(memPeak);
 	}
 
