@@ -611,7 +611,9 @@ class PlayState extends MusicBeatState
 	inline function judgeCanEmit():Bool
 	{
 		if (!ClientPrefs.data.judgePopupPerf) return true; // 关闭=原版行为，每次命中都生成
-		return judgeVisualFrame != judgeFrameId;
+		// 键盘事件在 state.update() 之前触发，此时 judgeFrameId 尚未递增；
+		// 用「本帧是否已有待生成的弹窗」做门控，才能在键盘/BotPlay 两条路径下都保证每帧最多一组。
+		return judgePendingPopupVisual == null;
 	}
 
 	/** 本帧该轨道是否允许生成 NoteSplash（玩家=noteData，对手=100+noteData，避免同帧和弦互相吞） */
@@ -5740,8 +5742,9 @@ tempScore += '${lblScore}: ${songScore}';
 		if (ClientPrefs.data.judgePopupPerf)
 		{
 			judgeFrameId++;
-			judgePendingPopupVisual = null;
-			judgePopupCombo = 0;
+			// 绝不能在这里清空 judgePendingPopupVisual：键盘事件早于 state.update()，
+			// 上一阶段刚排队的本帧弹窗会被这一行抹掉，导致手动打箭头永远看不到评级/连击弹窗。
+			// judgePopupCombo 也必须等帧末弹窗生成后再清零，否则延迟闭包会读到 0。
 		}
 
 		// Kathy exRating 角度：每帧按时间归一化向 0 lerp，速度由本拍随机到的 exratBeatDecayK 决定。
@@ -8821,6 +8824,7 @@ ensureNoteLodBuffer(lodCols, lodStride);
 		judgePendingPopupVisual = null;
 		if (callback != null)
 			callback();
+		judgePopupCombo = 0;
 	}
 
 	function updateRatingCounters() {
