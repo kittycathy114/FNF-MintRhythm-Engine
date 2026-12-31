@@ -1,0 +1,35 @@
+diff --git a/spine-haxe/spine/SkeletonBinary.hx b/spine-haxe/spine/SkeletonBinary.hx
+index 0048990..0c47154 100644
+--- a/spine-haxe/spine/SkeletonBinary.hx
++++ b/spine-haxe/spine/SkeletonBinary.hx
+@@ -1110,22 +1110,16 @@ class SkeletonBinary {
+ 				switch (type) {
+ 					case PHYSICS_INERTIA:
+ 						timelines.push(readTimeline(input, new PhysicsConstraintInertiaTimeline(frameCount, bezierCount, constraintIndex), 1));
+-						break;
+ 					case PHYSICS_STRENGTH:
+ 						timelines.push(readTimeline(input, new PhysicsConstraintStrengthTimeline(frameCount, bezierCount, constraintIndex), 1));
+-						break;
+ 					case PHYSICS_DAMPING:
+ 						timelines.push(readTimeline(input, new PhysicsConstraintDampingTimeline(frameCount, bezierCount, constraintIndex), 1));
+-						break;
+ 					case PHYSICS_MASS:
+ 						timelines.push(readTimeline(input, new PhysicsConstraintMassTimeline(frameCount, bezierCount, constraintIndex), 1));
+-						break;
+ 					case PHYSICS_WIND:
+ 						timelines.push(readTimeline(input, new PhysicsConstraintWindTimeline(frameCount, bezierCount, constraintIndex), 1));
+-						break;
+ 					case PHYSICS_GRAVITY:
+ 						timelines.push(readTimeline(input, new PhysicsConstraintGravityTimeline(frameCount, bezierCount, constraintIndex), 1));
+-						break;
+ 					case PHYSICS_MIX:
+ 						timelines.push(readTimeline(input, new PhysicsConstraintMixTimeline(frameCount, bezierCount, constraintIndex), 1));
+ 				}
+@@ -1214,7 +1208,6 @@ class SkeletonBinary {
+ 								timeline.setFrame(frame, time, SequenceMode.values[modeAndIndex & 0xf], modeAndIndex >> 4, input.readFloat());
+ 							}
+ 							timelines.push(timeline);
+-							break;
+ 					}
+ 				}
+ 			}

@@ -140,6 +140,8 @@
 	<haxelib name="hxdiscord_rpc" if="DISCORD_ALLOWED" version="1.3.0"/>
 	<haxelib name="flxanimate"/>
 	<haxelib name="spine-haxe"/>
+	<!-- spine-converter 1.1.1 通过 source/backend/spine/SpineConverter.hx 的 @:cppFileCode
+	     运行时动态加载 DLL/SO（见 tools/spine-converter/），无需头文件路径或链接器参数 -->
 	<haxelib name="flixel-text-input"/>
 
 	<!--haxelib name="extension-androidtools" if="android"-->

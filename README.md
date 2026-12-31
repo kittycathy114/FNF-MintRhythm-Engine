@@ -34,8 +34,22 @@ Refer to official documentation:
 
 ## ✨ Features
 
-To be updated...\
-[Psych Engine Features](https://github.com/ShadowMario/FNF-PsychEngine)
+A personal Windows / Android / Linux modification of Psych Engine Mobile, focused on:
+
+- Full backup & restore (settings, keybinds, highscores, achievements, standalone `.sol` saves) with a HaxeUI interface
+- Spine tooling: Spine Viewer editor, story playback, and Lua `makeSpineSprite` scripts — including runtime version conversion (see [Spine Support](#spine-support))
+- Localization: English / 简体中文 / 繁體中文, Fusion Pixel bitmap fonts
+- Editor utilities, Android SAF folder access, and other personal-use improvements
+
+For upstream features see [Psych Engine Features](https://github.com/ShadowMario/FNF-PsychEngine).
+
+***
+
+## Spine Support
+
+- **Runtime**: `spine-haxe 4.2.9` (final state of the official 4.2 Haxe branch) plus an in-tree `break-fix` patch in `source/spine/SkeletonBinary.hx` (patch & offline helper: `tools/spine-compat/`). This fixes a Haxe `switch`/`break` scoping bug that caused `Array allocation too large` on complex 4.2.x binary skeletons (e.g. 4.2.33). Spine 4.2.x skeletons load directly without converting assets.
+- **Runtime version conversion**: `tools/spine-converter/` bundles **spine-converter 1.1.1** (C ABI shared libraries for Windows x64, Linux x64, Android `arm64-v8a` / `x86_64`, plus CLI and headers). Spine Viewer detects the skeleton version and converts 3.8 / 4.1 / 4.3 data to 4.2.9 **in memory, without saving files**, then reports the source version and any lossy items in the status hint. Libraries are loaded at runtime via `LoadLibraryW` / `dlopen` (`source/backend/spine/SpineConverter.hx`), so no linker flags or header paths are required. See `tools/spine-converter/README.md` for library lookup order and Android packaging notes.
+- **Lua API**: `makeSpineSprite` and related callbacks live in `source/psychlua/SpineFunctions.hx` and share the same runtime and `NoCullSkeletonSprite` rendering path.
 
 ***
 
@@ -82,6 +96,33 @@ To be updated...\
   > The code under `source/backend/soundfont/` is a Haxe port of
   > [spessasynth_core](https://github.com/spessasus/spessasynth_core) 4.4.12
   > (Copyright (c) spessasus), licensed under the Apache License 2.0.
+
+- **Spine Runtimes (`spine-haxe` + in-tree patch)**\
+  `source/spine/SkeletonBinary.hx` 与 `tools/spine-compat/spine-haxe-4.2.9-break-fix.patch` 是对
+  **spine-haxe 4.2.9**（Esoteric Software LLC, Copyright (c) 2013-2025）的修改/衍生作品。
+  依据是 **Spine Runtimes License Agreement**，副本见 `tools/spine-converter/LICENSE`，
+  各源文件头部亦保留原版权声明。每个使用该产品的用户必须持有自己的 **Spine Editor 授权**；
+  以任何形式再分发时必须附带该 LICENSE 与版权声明；按 “AS IS” 提供、无担保。
+  > `source/spine/SkeletonBinary.hx` and `tools/spine-compat/spine-haxe-4.2.9-break-fix.patch`
+  > are derivative works of spine-haxe 4.2.9 (Copyright (c) 2013-2025 Esoteric Software LLC),
+  > distributed under the Spine Runtimes License Agreement (`tools/spine-converter/LICENSE`).
+
+- **spine-converter 1.1.1**\
+  `tools/spine-converter/` 中的 C ABI 动态库、CLI 与头文件来自
+  **[MindsMaster/spine-converter](https://github.com/MindsMaster/spine-converter)** v1.1.1
+  (`81f5e782943a`, Copyright (c) 2026 An5w1r)，是独立第三方工具，与 Esoteric Software 无关。
+  源自 Spine Runtimes 的部分按 **Spine Runtimes License** 分发，其余按 **MIT License** 分发，
+  两份完整授权见 `tools/spine-converter/LICENSE` 与 `tools/spine-converter/LICENSE-MIT`。
+  **再分发本引擎或包含这些 `.dll` / `.so` 的构建（含模组包、APK）时，必须同时附带这两份
+  LICENSE 文件与上述版权声明，且每位最终用户须持有自己的 Spine Editor 授权。**
+  > Bundled binaries in `tools/spine-converter/` come from spine-converter v1.1.1 by An5w1r.
+  > Portions derived from Spine Runtimes are under the Spine Runtimes License; the remainder
+  > is under the MIT License. Redistribution of any build containing these binaries must
+  > include both `tools/spine-converter/LICENSE` and `tools/spine-converter/LICENSE-MIT`,
+  > and each user must hold their own Spine Editor license.
+
+  > 以上为授权文本摘要，非正式法律意见；公开分发或商用前请核对完整条款与
+  > [Spine Editor License Agreement Section 2](https://esotericsoftware.com/spine-editor-license)。
 
 ### Psych Engine Mobile Team
 

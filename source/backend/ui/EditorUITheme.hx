@@ -70,7 +70,7 @@ class EditorUITheme
 		initialized = true;
 
 		Toolkit.styleSheet.parse('
-			.ed-btn { font-name: ${fontName}; font-size: ${FONT_SIZE}px; background: #3A3A4A #3A3A4A vertical; color: #F2F0FA; border: 1px solid #4A4A60; border-radius: 4px; filter: none; padding: 0px; }
+			.ed-btn { font-name: ${fontName}; font-size: ${FONT_SIZE}px; background: #3A3A4A #3A3A4A vertical; background-opacity: 0.62; color: #F2F0FA; border: 1px solid #4A4A60; border-radius: 4px; filter: none; padding: 0px; }
 			.ed-btn .label { color: #F2F0FA; word-wrap: false; }
 			.ed-btn:hover { background: #5A5A6E #5A5A6E vertical; border-color: #7B7B9C; }
 			.ed-btn:down { background: #20202C #20202C vertical; }
@@ -79,11 +79,11 @@ class EditorUITheme
 			.ed-btn.accent:hover { background: #6C60B8 #6C60B8 vertical; }
 			.ed-btn.danger { background: #7A3A4A #7A3A4A vertical; border-color: #C85A6A; }
 			.ed-btn.danger:hover { background: #944659 #944659 vertical; }
-			.ed-tab { background: #282838 #282838 vertical; border: 1px solid #3A3A4A; border-radius: 0px; }
-			.ed-tab:hover { background: #3A3A4E #3A3A4E vertical; }
-			.ed-tab.active { background: #5A4FA0 #5A4FA0 vertical; border-color: #8A7BD8; }
+			.ed-tab { background: #282838 #282838 vertical; background-opacity: 0.58; border: 1px solid #3A3A4A; border-radius: 0px; }
+			.ed-tab:hover { background: #3A3A4E #3A3A4E vertical; background-opacity: 0.78; }
+			.ed-tab.active { background: #5A4FA0 #5A4FA0 vertical; background-opacity: 0.78; border-color: #8A7BD8; }
 			.ed-tab.active .label { color: #FFFFFF; }
-			.ed-section { background: #2C2C3E #2C2C3E vertical; border: 1px solid #3A3A4A; border-radius: 4px; }
+			.ed-section { background: #2C2C3E #2C2C3E vertical; background-opacity: 0.62; border: 1px solid #3A3A4A; border-radius: 4px; }
 			.ed-section .label { color: #FFD76E; word-wrap: false; }
 			.ed-label { font-name: ${fontName}; font-size: ${FONT_SIZE}px; color: #F2F0FA; word-wrap: false; }
 			.ed-label.muted { color: #AAA8C2; }
@@ -117,6 +117,35 @@ class EditorUITheme
 			.ed-dropdown { font-name: ${fontName}; font-size: ${FONT_SIZE}px; }
 			.ed-stepper { font-name: ${fontName}; font-size: ${FONT_SIZE}px; }
 			.ed-sep { background-color: #3A3A4A; }
+			.ed-input { font-name: ${fontName}; font-size: ${FONT_SIZE}px; color: #F4F2FF; background-color: #1E1E2C; background-opacity: 0.58; border: 1px solid #5C5C78; border-radius: 4px; padding: 4px; word-wrap: false; }
+			.ed-scroll { background-color: #1A1A26; background-opacity: 0.35; border: 1px solid #3A3A4A; border-radius: 4px; }
+			.ed-panel.ed-glass, .ed-toolbar.ed-glass, .ed-status.ed-glass { background-color: #262538; background-opacity: 0.50; border: 1px solid #8A86AE; }
+			.ed-panel-head.ed-glass { background-color: #35324A; background-opacity: 0.72; border-color: #6A668A; }
+			.ed-btn.small-text { font-size: 10px; }
+			.ed-btn.small-text .label { font-size: 10px; }
+			.ed-scroll.ed-glass-clear { background-color: #161626; background-opacity: 0.22; }
+			.ed-scroll.ed-glass-clear .scroll { background-color: #8A7BD8; background-opacity: 0.65; }
+			.ed-btn.ed-glass-item { background-color: #35354A; background-opacity: 0.55; }
+			.ed-btn.ed-glass-item:hover { background-color: #4A4A66; background-opacity: 0.78; }
+			.ed-btn.ed-glass-item.accent { background-color: #5A4FA0; background-opacity: 0.85; }
+			.ed-section.ed-glass-item { background-color: #2C2C3E; background-opacity: 0.45; }
+			.ed-input.ed-glass-input { background-color: #1E1E2C; background-opacity: 0.45; }
+			.ed-btn.track-0 { background: #5A4FA0 #5A4FA0 vertical; background-opacity: 0.85; border-color: #8A7BD8; }
+			.ed-btn.track-0 .label { color: #FFFFFF; }
+			.ed-btn.track-1 { background: #2C7585 #2C7585 vertical; background-opacity: 0.85; border-color: #5CD8E8; }
+			.ed-btn.track-1 .label { color: #FFFFFF; }
+			.ed-btn.track-2 { background: #2E7D52 #2E7D52 vertical; background-opacity: 0.85; border-color: #7FD8A0; }
+			.ed-btn.track-2 .label { color: #FFFFFF; }
+			.ed-btn.track-3 { background: #8A6A2E #8A6A2E vertical; background-opacity: 0.85; border-color: #FFD76E; }
+			.ed-btn.track-3 .label { color: #FFFFFF; }
+			.ed-btn.track-4 { background: #8A3A5A #8A3A5A vertical; background-opacity: 0.85; border-color: #F08AB0; }
+			.ed-btn.track-4 .label { color: #FFFFFF; }
+			.ed-btn.track-5 { background: #3A5A9A #3A5A9A vertical; background-opacity: 0.85; border-color: #8AB0F0; }
+			.ed-btn.track-5 .label { color: #FFFFFF; }
+			/* 画布底部灰色操作提示条：加半透明深色底板，避免亮色角色贴图压住文字 */
+			.ed-label.ed-hint-bar { background-color: #161624; background-opacity: 0.82; border: 1px solid #6A668A; border-radius: 3px; padding: 0px 6px; }
+			/* 底部状态栏右侧信息：文本贴右边缘，与左侧 RAM 行对称 */
+			.ed-label.ed-info-right { text-align: right; }
 		');
 	}
 

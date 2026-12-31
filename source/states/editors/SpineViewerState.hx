@@ -46,6 +46,8 @@ import spine.attachments.MeshAttachment;
 import spine.atlas.TextureAtlasRegion;
 import flixel.graphics.FlxGraphic;
 import openfl.display.BitmapData;
+import openfl.geom.Matrix;
+import openfl.geom.Rectangle;
 
 #if desktop
 import lime.app.Application;
@@ -65,8 +67,9 @@ import cpp.vm.Gc;
  *   - Click a character on the canvas to select it (the right panel then shows
  *     THAT character's animations / skins).
  *   - Drag a character to move it; drag empty space to pan all characters.
- *   - Mouse wheel (or [ ] / +/- / on-screen buttons) zooms the character under
- *     the cursor, or the active one if none is under the cursor.
+ *   - Ctrl + mouse wheel (or [ ] / +/- / on-screen buttons) zooms the active
+ *     character; hold Shift for 4x wheel speed. Shift + wheel over the side
+ *     lists also scrolls 4x faster (same shiftMult convention as Psych).
  *   - Right panel: play an animation / cycle skin / toggle loop for the active
  *     character. "◀ Char" / "Char ▶" switch the active character; "Del Char"
  *     removes it.
@@ -81,11 +84,37 @@ class SpineViewerState extends MusicBeatState
 	static final TOP_BAR_H:Int = 80;
 	static final LEFT_W:Int = 230;
 	static final RIGHT_W:Int = 340;
-	static final STATUS_H:Int = 62;
+	static final STATUS_H:Int = 38; // 固定单行状态栏：多行空间从一开始就交给左右侧栏与画布
+	static final HINT_DURATION:Float = 3.0;
+	// 与 EditorUITheme 的 .ed-btn.track-N 边框色一致，用于「图层 X」文字着色
+	static final TRACK_COLORS:Array<Int> = [
+		0xFFB0A2F0, // L0 紫
+		0xFF5CD8E8, // L1 青
+		0xFF7FD8A0, // L2 绿
+		0xFFFFD76E, // L3 金
+		0xFFF08AB0, // L4 玫红
+		0xFF8AB0F0  // L5+ 蓝
+	];
 
 	var uiCam:FlxCamera;
 	var uiComponents:Array<Component> = [];
+	var leftPanel:Box;
 	var rightPanel:Box;
+	var leftPanelVisible:Bool = true;
+	var rightPanelVisible:Bool = true;
+	var leftHandle:FlxSprite;
+	var rightHandle:FlxSprite;
+	var leftHandleX:Float = 0;
+	var rightHandleX:Float = 0;
+	var leftPanelX:Float = 0;
+	var rightPanelX:Float = 0;
+	var slideTime:Float = 0;
+
+	// 亚克力毛玻璃：HaxeUI-flixel 没有 backdrop-filter，Flixel 默认 tile 渲染下
+	// FlxCamera.buffer 为 null；改为在面板下方铺程序化磨砂质感层，配合半透明
+	// HaxeUI 面板让画布/角色自然透出。
+	var acrylicSprites:Array<FlxSprite> = [];
+	var acrylicRects:Array<Rectangle> = [];
 
 	var charGroup:FlxGroup;
 
@@ -141,6 +170,11 @@ class SpineViewerState extends MusicBeatState
 	var zoomSmoothRate:Float = 14;
 	var infoLabel:Label;
 	var hintLabel:Label;
+	var statusBar:Box;
+	var leftScroll:ScrollView;
+	var hintAlpha:Float = 1;
+	var hintActive:Bool = true;
+	var hintTimer:Float = HINT_DURATION;
 	var memLabel:Label;
 	var memPeak:Float = 0;
 	var trackLabel:Label;
@@ -189,6 +223,7 @@ class SpineViewerState extends MusicBeatState
 
 		EditorUITheme.init();
 		buildUI();
+		initHandles();
 		EditorUITheme.sync();
 
 		// Enter the viewer with looping background music and a fade-in.
@@ -248,11 +283,92 @@ class SpineViewerState extends MusicBeatState
 		super.destroy();
 	}
 
+	/** 为顶栏 / 左栏 / 右栏 / 状态栏建立毛玻璃底层（位于角色之上、HaxeUI 之下） */
+	function initAcrylic():Void
+	{
+		clearAcrylic();
+		var W:Int = Std.int(FlxG.width);
+		var H:Int = Std.int(FlxG.height);
+		var bodyH:Int = H - TOP_BAR_H - STATUS_H;
+		var rects:Array<Rectangle> = [
+			new Rectangle(0, 0, W, TOP_BAR_H),
+			new Rectangle(0, TOP_BAR_H, LEFT_W, bodyH),
+			new Rectangle(W - RIGHT_W, TOP_BAR_H, RIGHT_W, bodyH),
+			new Rectangle(0, H - STATUS_H, W, STATUS_H)
+		];
+		for (i in 0...rects.length)
+		{
+			var r:Rectangle = rects[i];
+			var sp:FlxSprite = new FlxSprite(r.x, r.y);
+			sp.makeGraphic(Std.int(r.width), Std.int(r.height), 0x00000000, true);
+			sp.scrollFactor.set();
+			sp.active = false;
+			add(sp);
+			acrylicSprites.push(sp);
+			acrylicRects.push(r);
+			bakeAcrylic(sp.pixels, Std.int(r.width), Std.int(r.height), i + 1);
+			sp.pixels = sp.pixels;
+		}
+	}
+
+	function clearAcrylic():Void
+	{
+		for (sp in acrylicSprites)
+		{
+			remove(sp, true);
+			sp.destroy();
+		}
+		acrylicSprites = [];
+		acrylicRects = [];
+	}
+
+	/**
+	 * 一次性烘焙亚克力质感：低频柔光斑块（模拟模糊后的色块）+ 细密磨砂噪点
+	 * + 顶部高光/底部暗边。配合半透明 HaxeUI 面板，画布与角色会真实透出。
+	 */
+	static function bakeAcrylic(bd:BitmapData, w:Int, h:Int, seed:Int):Void
+	{
+		if (bd == null) return;
+		bd.fillRect(bd.rect, 0x00000000);
+		var step:Int = 8;
+		var cols:Int = Std.int(Math.ceil(w / step));
+		var rows:Int = Std.int(Math.ceil(h / step));
+		for (gy in 0...rows)
+		{
+			for (gx in 0...cols)
+			{
+				var nx:Float = (gx * step) / w;
+				var ny:Float = (gy * step) / h;
+				var glow:Float = 0.5 + 0.5 * Math.sin(nx * 5.2 + ny * 3.1 + seed) * Math.cos(nx * 2.3 - ny * 4.4 + seed * 0.7);
+				var a:Int = Std.int(18 + glow * 30); // 7%~19% 淡紫白柔光
+				var rw:Int = Std.int(Math.min(step, w - gx * step));
+				var rh:Int = Std.int(Math.min(step, h - gy * step));
+				bd.fillRect(new Rectangle(gx * step, gy * step, rw, rh), (a << 24) | 0xEDEBFF);
+			}
+		}
+		// 稀疏磨砂颗粒（确定性 LCG，不刺眼）
+		var s:Int = 1337 + seed * 7919;
+		var dots:Int = Std.int(w * h / 120);
+		for (i in 0...dots)
+		{
+			s = (s * 1103515245 + 12345) & 0x7fffffff;
+			var px:Int = s % w;
+			s = (s * 1103515245 + 12345) & 0x7fffffff;
+			var py:Int = s % h;
+			bd.setPixel32(px, py, 0x28FFFFFF);
+		}
+		bd.fillRect(new Rectangle(0, 0, w, 1), 0x55FFFFFF); // 顶部高光
+		bd.fillRect(new Rectangle(0, h - 1, w, 1), 0x30000000); // 底部暗边
+	}
+
 	function buildUI():Void
 	{
 		var W:Float = FlxG.width;
 		var H:Float = FlxG.height;
 		var bodyH:Float = H - TOP_BAR_H - STATUS_H;
+
+		// 先于 HaxeUI root 加入 state，保证毛玻璃层位于 UI 面板之下、角色之上
+		initAcrylic();
 
 		var root:Box = new Box();
 		root.width = W; root.height = H;
@@ -270,6 +386,7 @@ class SpineViewerState extends MusicBeatState
 		// ===== 顶部双行工具栏（20px 点阵字，完整标签不挤压） =====
 		var toolbar:Box = new Box();
 		toolbar.addClass('ed-toolbar');
+		toolbar.addClass('ed-glass');
 		toolbar.x = 0; toolbar.y = 0;
 		toolbar.width = W; toolbar.height = TOP_BAR_H;
 		root.addComponent(EditorUITheme.abs(toolbar));
@@ -331,30 +448,43 @@ class SpineViewerState extends MusicBeatState
 		row2.addComponent(fixedButton(Language.get('spine_back'), requestExit, 90, 32, 'ed-tab'));
 
 		// ===== 左侧角色列表 + 过滤 =====
-		var leftPanel:Box = new Box();
+		leftPanel = new Box();
 		leftPanel.addClass('ed-panel');
+		leftPanel.addClass('ed-glass');
 		leftPanel.x = 0; leftPanel.y = TOP_BAR_H;
 		leftPanel.width = LEFT_W; leftPanel.height = bodyH;
 		root.addComponent(EditorUITheme.abs(leftPanel));
 
 		leftPanel.addComponent(absAt(EditorUITheme.head(Language.get('spine_characters')), 8, 4));
 		charFilterInput = EditorUITheme.inputPlaceholder(Language.get('spine_filter_chars'));
+		charFilterInput.addClass('ed-glass-input');
 		charFilterInput.x = 6; charFilterInput.y = 36;
 		charFilterInput.width = LEFT_W - 12; charFilterInput.height = 32;
 		charFilterInput.registerEvent(haxe.ui.events.UIEvent.CHANGE, function(_) rebuildCharList());
 		leftPanel.addComponent(EditorUITheme.abs(charFilterInput));
 
-		var leftScroll:ScrollView = EditorUITheme.scrollView(LEFT_W - 12, bodyH - 80);
+		leftScroll = EditorUITheme.scrollView(LEFT_W - 12, bodyH - 80);
+		leftScroll.addClass('ed-glass-clear');
 		leftScroll.x = 6; leftScroll.y = 74;
+		// 高优先级接管滚轮：Shift 时 4 倍速滚动（与右侧列表和原 Psych 的 shiftMult 一致），
+		// 并阻止 HaxeUI 默认在 shiftKey 时把滚轮切到横向滚动。
+		leftScroll.registerEvent(UIMouseEvent.MOUSE_WHEEL, function(e:UIMouseEvent) {
+			e.cancel();
+			if (e.ctrlKey) return; // Ctrl+滚轮只缩放角色，不滚动列表
+			var mult:Float = e.shiftKey ? 4 : 1;
+			var next:Float = leftScroll.vscrollPos - e.delta * 50 * mult;
+			leftScroll.vscrollPos = Math.max(0, Math.min(leftScroll.vscrollMax, next));
+		}, Priority.HIGH);
 		leftPanel.addComponent(EditorUITheme.abs(leftScroll));
 		charListBox = new VBox();
-		charListBox.width = LEFT_W - 26;
+		charListBox.width = LEFT_W - 30;
 		charListBox.verticalSpacing = 4;
 		leftScroll.addComponent(charListBox);
 
 		// ===== 右侧可折叠属性检查器：ScrollView + VBox 自动流式布局 =====
 		rightPanel = new Box();
 		rightPanel.addClass('ed-panel');
+		rightPanel.addClass('ed-glass');
 		rightPanel.x = W - RIGHT_W; rightPanel.y = TOP_BAR_H;
 		rightPanel.width = RIGHT_W; rightPanel.height = bodyH;
 		root.addComponent(EditorUITheme.abs(rightPanel));
@@ -362,6 +492,7 @@ class SpineViewerState extends MusicBeatState
 		rightScroll = EditorUITheme.scrollView(RIGHT_W - 2, bodyH - 2);
 		rightScroll.x = 1; rightScroll.y = 1;
 		rightScroll.addClass('ed-right-scroll');
+		rightScroll.addClass('ed-glass-clear');
 		// 只允许纵向滚动；桌面端禁用鼠标拖拽滚动（仅滚轮/拖滚动条），
 		// 移动端用 HaxeUI 原生惯性触控滚动，避免与 Windows 的「触摸转鼠标」双路输入打架。
 		rightScroll.horizontalScrollPolicy = ScrollPolicy.NEVER;
@@ -371,11 +502,14 @@ class SpineViewerState extends MusicBeatState
 		#else
 		rightScroll.scrollMode = ScrollMode.NORMAL;
 		#end
-		// 高优先级接管滚轮，改为逐帧 lerp 的平滑滚动（覆盖 HaxeUI 默认 50px 硬跳）
+		// 高优先级接管滚轮，改为逐帧 lerp 的平滑滚动（覆盖 HaxeUI 默认 50px 硬跳）；
+		// Shift 时 4 倍速滚动，与 BaseOptionsMenu / CharacterEditorState 的 shiftMult 一致。
 		rightScroll.registerEvent(UIMouseEvent.MOUSE_WHEEL, function(e:UIMouseEvent) {
 			e.cancel();
+			if (e.ctrlKey) return; // Ctrl+滚轮只缩放角色，不滚动列表
 			if (!rightScrollSmoothing) { rightScrollTarget = rightScroll.vscrollPos; rightScrollSmoothing = true; }
-			rightScrollTarget = Math.max(0, Math.min(rightScroll.vscrollMax, rightScrollTarget - e.delta * 44));
+			var mult:Float = e.shiftKey ? 4 : 1;
+			rightScrollTarget = Math.max(0, Math.min(rightScroll.vscrollMax, rightScrollTarget - e.delta * 44 * mult));
 		}, Priority.HIGH);
 		// 手动拖拽滚动条时立即中止平滑目标，避免 update() 与拖动互相拉扯
 		rightScroll.registerEvent(UIMouseEvent.MOUSE_DOWN, function(_) rightScrollSmoothing = false, Priority.HIGH);
@@ -471,7 +605,7 @@ class SpineViewerState extends MusicBeatState
 		trackRow.horizontalSpacing = 4;
 		trackRow.addComponent(fixedButton('-', decTrack, 36, 30));
 		trackRow.addComponent(fixedButton('+', incTrack, 36, 30));
-		trackLabel = EditorUITheme.label(StringTools.replace(Language.get('spine_layer_label'), '{0}', '0'), 'green');
+		trackLabel = EditorUITheme.label(StringTools.replace(Language.get('spine_layer_label'), '{0}', '0'));
 		trackLabel.width = 88;
 		trackRow.addComponent(trackLabel);
 		trackRow.addComponent(fixedButton(Language.get('spine_clear_layer'), clearTrack, 56, 30));
@@ -490,6 +624,7 @@ class SpineViewerState extends MusicBeatState
 		animBody.width = innerW;
 		animBody.verticalSpacing = 4;
 		animFilterInput = EditorUITheme.inputPlaceholder(Language.get('spine_search_anims'));
+		animFilterInput.addClass('ed-glass-input');
 		animFilterInput.width = innerW; animFilterInput.height = 32;
 		animFilterInput.registerEvent(haxe.ui.events.UIEvent.CHANGE, function(_) buildAnimList());
 		animBody.addComponent(animFilterInput);
@@ -500,32 +635,38 @@ class SpineViewerState extends MusicBeatState
 		addSection(rightContent, Language.get('spine_section_animations'), animBody);
 
 		// ===== 底部状态栏 =====
-		var statusBar:Box = new Box();
+		statusBar = new Box();
 		statusBar.addClass('ed-status');
+		statusBar.addClass('ed-glass');
 		statusBar.x = 0; statusBar.y = H - STATUS_H;
 		statusBar.width = W; statusBar.height = STATUS_H;
 		root.addComponent(EditorUITheme.abs(statusBar));
 
-		// 第一行：提示文本独占整行，避免被右侧内存/角色信息覆盖
+		// 提示行放在状态栏上方的独立浮层，带半透明深色底板，避免背景贴图压住文字
 		hintLabel = EditorUITheme.label('', 'muted');
-		hintLabel.x = 12; hintLabel.y = 4;
-		hintLabel.width = W - 24;
-		statusBar.addComponent(EditorUITheme.abs(hintLabel));
+		hintLabel.addClass('ed-hint-bar');
+		hintLabel.x = 8; hintLabel.y = H - STATUS_H - 26;
+		hintLabel.width = W - 16; hintLabel.height = 24;
+		root.addComponent(EditorUITheme.abs(hintLabel));
 
-		// 第二行：内存信息在左、角色/动画信息靠右
-		var statusRow:HBox = new HBox();
-		statusRow.x = 12; statusRow.y = 32;
-		statusRow.width = W - 24;
-		statusRow.horizontalSpacing = 14;
-		statusRow.verticalAlign = 'center';
-		statusBar.addComponent(EditorUITheme.abs(statusRow));
+		// 状态栏信息行：两个标签直接绝对定位，避免 HBox + percentWidth 弹性间隔
+		// 在文本长度变化后不重排、把右侧 infoLabel 推出可视范围的问题。
 		memLabel = EditorUITheme.label('', 'cyan');
-		var sp:Box = new Box(); sp.percentWidth = 100;
+		memLabel.x = 12; memLabel.y = 8;
+		memLabel.width = 360;
+		statusBar.addComponent(EditorUITheme.abs(memLabel));
 		infoLabel = EditorUITheme.label('', 'green');
-		statusRow.addComponent(memLabel);
-		statusRow.addComponent(sp);
-		statusRow.addComponent(infoLabel);
+		infoLabel.addClass('ed-info-right');
+		infoLabel.x = 380; infoLabel.y = 8;
+		infoLabel.width = W - 392;
+		statusBar.addComponent(EditorUITheme.abs(infoLabel));
 
+		applyPanelVisibility();
+
+		// 从「无提示」态起步，让开场提示也带渐显动效（不动任何布局）
+		hintAlpha = 0;
+		hintActive = false;
+		hintTimer = 0;
 		showHint(Language.get('spine_hint_intro'));
 		rebuildCharList();
 		buildAnimList();
@@ -553,6 +694,7 @@ class SpineViewerState extends MusicBeatState
 			hdr.text = title + (collapsed ? ' ▸' : ' ▾');
 			EditorUITheme.sync();
 		}, Std.int(parent.width), 30, 'ed-section');
+		hdr.addClass('ed-glass-item');
 		parent.addComponent(hdr);
 		parent.addComponent(body);
 	}
@@ -581,6 +723,104 @@ class SpineViewerState extends MusicBeatState
 			else gridBtn.removeClass('active');
 			EditorUITheme.sync();
 		}
+	}
+
+	function toggleLeftPanel():Void
+	{
+		leftPanelVisible = !leftPanelVisible;
+		applyPanelVisibility();
+	}
+
+	function toggleRightPanel():Void
+	{
+		rightPanelVisible = !rightPanelVisible;
+		applyPanelVisibility();
+	}
+
+	/** 用 FlxSprite 做边缘三角把手，避开 HaxeUI 默认布局把先加入后设坐标的子项归零 */
+	function initHandles():Void
+	{
+		if (leftHandle != null) { remove(leftHandle, true); leftHandle.destroy(); }
+		if (rightHandle != null) { remove(rightHandle, true); rightHandle.destroy(); }
+		leftHandle = new FlxSprite(0, TOP_BAR_H + 2);
+		leftHandle.pixels = bakeHandle(true);
+		leftHandle.scrollFactor.set();
+		rightHandle = new FlxSprite(0, TOP_BAR_H + 2);
+		rightHandle.pixels = bakeHandle(false);
+		rightHandle.scrollFactor.set();
+		add(leftHandle);
+		add(rightHandle);
+		applyPanelVisibility();
+	}
+
+	static function bakeHandle(pointLeft:Bool):BitmapData
+	{
+		var w:Int = 22, h:Int = 44;
+		var bd:BitmapData = new BitmapData(w, h, true, 0x00000000);
+		bd.fillRect(new Rectangle(0, 0, w, h), 0xDD4A4668);
+		bd.fillRect(new Rectangle(0, 0, w, 1), 0xFF9A96C0);
+		bd.fillRect(new Rectangle(0, 0, 1, h), 0xFF9A96C0);
+		bd.fillRect(new Rectangle(w - 1, 0, 1, h), 0xFF9A96C0);
+		bd.fillRect(new Rectangle(0, h - 1, w, 1), 0xFF9A96C0);
+		var cx:Int = 11, cy:Int = 22;
+		for (y in 0...h)
+			for (x in 0...w)
+			{
+				var dx:Int = pointLeft ? (x - (cx - 5)) : ((cx + 5) - x);
+				if (dx >= 0 && dx <= 10 && Math.abs(y - cy) <= dx)
+					bd.setPixel32(x, y, 0xFFFFFFFF);
+			}
+		return bd;
+	}
+
+	/** 直接切换左右侧栏显示/隐藏（无滑动插值，避免 HaxeUI 坐标缓存导致的动效异常） */
+	function applyPanelVisibility():Void
+	{
+		var W:Float = FlxG.width;
+		leftPanelX = leftPanelVisible ? 0 : -LEFT_W;
+		rightPanelX = rightPanelVisible ? W - RIGHT_W : W;
+		if (leftPanel != null) leftPanel.hidden = !leftPanelVisible;
+		if (rightPanel != null) rightPanel.hidden = !rightPanelVisible;
+		if (leftHandle != null) leftHandle.flipX = !leftPanelVisible;
+		if (rightHandle != null) rightHandle.flipX = !rightPanelVisible;
+		applyPanelPositions();
+		EditorUITheme.sync();
+	}
+
+	function applyPanelPositions():Void
+	{
+		if (leftPanel != null) leftPanel.x = leftPanelX;
+		if (rightPanel != null) rightPanel.x = rightPanelX;
+		// 毛玻璃底层顺序：toolbar / left / right / status
+		if (acrylicSprites.length >= 3)
+		{
+			acrylicSprites[1].x = leftPanelX;
+			acrylicSprites[2].x = rightPanelX;
+			acrylicSprites[1].visible = leftPanelVisible;
+			acrylicSprites[2].visible = rightPanelVisible;
+		}
+		var hy:Float = TOP_BAR_H + 2;
+		if (leftHandle != null)
+		{
+			// 向外延伸：显示时贴在左栏右外侧，收起时停在屏幕左边缘
+			leftHandle.x = leftPanelX + LEFT_W;
+			leftHandle.y = hy;
+		}
+		if (rightHandle != null)
+		{
+			// 向外延伸：显示时贴在右栏左外侧，收起时停在屏幕右边缘
+			rightHandle.x = rightPanelX - rightHandle.width;
+			rightHandle.y = hy;
+		}
+	}
+
+	/** 把手轻微呼吸动效 */
+	function updateHandles(elapsed:Float):Void
+	{
+		slideTime += elapsed;
+		var pulse:Float = 0.86 + 0.14 * Math.sin(slideTime * 3.5);
+		if (leftHandle != null) leftHandle.alpha = pulse;
+		if (rightHandle != null) rightHandle.alpha = pulse;
 	}
 
 	var updatingTransformInputs:Bool = false;
@@ -679,6 +919,7 @@ class SpineViewerState extends MusicBeatState
 		exitDialog = [];
 		spineImportDialog = [];
 		EditorUITheme.clearFocus();
+		clearAcrylic();
 	}
 
 	// ------------------------------------------------------------------
@@ -1320,7 +1561,8 @@ class SpineViewerState extends MusicBeatState
 		var ch:SpineCharacter = buildCharacter(atlasPath, skeletonPath, null);
 		if (ch == null)
 			return;
-		hintLabel.visible = false;
+		// 不重置 hintActive：buildCharacter 成功时可能给出兼容骨架版本提示，
+		// 立即归零会让它在添加角色时瞬间淡出、用户根本看不到。
 		selectChar(ch);
 		if (ch.animList.length > 0)
 			playAnimation(ch.animList[0]);
@@ -1328,7 +1570,24 @@ class SpineViewerState extends MusicBeatState
 		lastAnimKey = '';
 		buildAnimList();
 		updateInfo();
+		hintAddedChar(ch); // 覆盖为「已添加角色：xxx（兼容骨架版本）」的合并提示
 		EditorUITheme.sync();
+	}
+
+	/** 添加角色后的统一灰色提示：角色名 + 实时转换报告或源文件版本 */
+	function hintAddedChar(c:SpineCharacter):Void
+	{
+		var msg:String = StringTools.replace(Language.get('spine_added_char'), '{0}', c.name);
+		if (c.convertedFromVersion != null)
+		{
+			var key:String = c.convertLossCount > 0 ? 'spine_rt_convert_lossy' : 'spine_rt_convert';
+			msg += ' ' + StringTools.replace(
+				StringTools.replace(Language.get(key), '{0}', c.convertedFromVersion),
+				'{1}', Std.string(c.convertLossCount));
+		}
+		else if (c.skeletonVersion != null && c.skeletonVersion != SPINE_RUNTIME_VERSION)
+			msg += ' ' + StringTools.replace(Language.get('spine_compat_suffix'), '{0}', c.skeletonVersion);
+		showHint(msg);
 	}
 
 	// Returns true if a character with the given display name already exists in
@@ -1344,10 +1603,12 @@ class SpineViewerState extends MusicBeatState
 
 	function canvasBounds():{x:Float, y:Float, w:Float, h:Float}
 	{
+		var lw:Int = leftPanelVisible ? LEFT_W : 0;
+		var rw:Int = rightPanelVisible ? RIGHT_W : 0;
 		return {
-			x: LEFT_W,
+			x: lw,
 			y: TOP_BAR_H,
-			w: FlxG.width - LEFT_W - RIGHT_W,
+			w: FlxG.width - lw - rw,
 			h: FlxG.height - TOP_BAR_H - STATUS_H
 		};
 	}
@@ -1428,6 +1689,35 @@ class SpineViewerState extends MusicBeatState
 
 			var baseDir:String = dirname(atlasPath);
 			var atlasContent:String = readText(atlasPath);
+			var convFrom:String = null;
+			var convLoss:Int = 0;
+			var isLegacyMajor:Bool = false;
+
+			// 实时内存转换：非 4.2.x 的骨架（3.8 / 4.1 / 4.3）先转成 4.2.9 再解析。
+			// 默认不保存任何文件；4.2.x（含 4.2.33）直接由内置 break-fix 解析器读取。
+			var skeletonBytes:haxe.io.Bytes = isBinary ? readBytes(skeletonPath) : null;
+			var skeletonJsonText:String = isBinary ? null : readText(skeletonPath);
+			var detectBytes:haxe.io.Bytes = isBinary ? skeletonBytes : haxe.io.Bytes.ofString(skeletonJsonText);
+			var det = backend.spine.SpineConverter.detect(detectBytes);
+			if (det != null && (det.major != 4 || det.minor != 2))
+			{
+				var conv = backend.spine.SpineConverter.convert(detectBytes, "4.2.9",
+					det.major <= 3 ? haxe.io.Bytes.ofString(atlasContent) : null);
+				if (conv != null)
+				{
+					if (isBinary) skeletonBytes = conv.bytes;
+					else skeletonJsonText = conv.bytes.toString();
+					convFrom = conv.fromVersion;
+					convLoss = conv.lossCount;
+					isLegacyMajor = det.major <= 3;
+				}
+			}
+			if (isLegacyMajor)
+			{
+				var convertedAtlas:String = backend.spine.SpineConverter.convertAtlas(atlasContent, "4.2.9");
+				if (convertedAtlas != null) atlasContent = convertedAtlas;
+			}
+
 			var loader = new spineflixel.SpineViewerTextureLoader(baseDir);
 			var atlas:TextureAtlas = new TextureAtlas(atlasContent, loader);
 			var attachmentLoader:AtlasAttachmentLoader = new AtlasAttachmentLoader(atlas);
@@ -1435,17 +1725,36 @@ class SpineViewerState extends MusicBeatState
 			var skeletonData:SkeletonData;
 			if (isBinary)
 			{
-				var bytes:haxe.io.Bytes = readBytes(skeletonPath);
-				var bin:SkeletonBinary = new SkeletonBinary(attachmentLoader);
-				bin.scale = 1;
-				skeletonData = bin.readSkeletonData(bytes);
+				try
+				{
+					var bin:SkeletonBinary = new SkeletonBinary(attachmentLoader);
+					bin.scale = 1;
+					skeletonData = bin.readSkeletonData(skeletonBytes);
+				}
+				catch (e:Dynamic)
+				{
+					// 4.2.x 若仍解析失败，再用转换器兜底一次
+					if (convFrom == null)
+					{
+						var fallback = backend.spine.SpineConverter.convert(skeletonBytes, "4.2.9");
+						if (fallback != null)
+						{
+							var bin2:SkeletonBinary = new SkeletonBinary(attachmentLoader);
+							bin2.scale = 1;
+							skeletonData = bin2.readSkeletonData(fallback.bytes);
+							convFrom = fallback.fromVersion;
+							convLoss = fallback.lossCount;
+						}
+						else throw e;
+					}
+					else throw e;
+				}
 			}
 			else
 			{
-				var json:String = readText(skeletonPath);
 				var sj:SkeletonJson = new SkeletonJson(attachmentLoader);
 				sj.scale = 1;
-				skeletonData = sj.readSkeletonData(json);
+				skeletonData = sj.readSkeletonData(skeletonJsonText);
 			}
 
 			var stateData:AnimationStateData = new AnimationStateData(skeletonData);
@@ -1502,6 +1811,8 @@ class SpineViewerState extends MusicBeatState
 			}
 
 			var ch:SpineCharacter = new SpineCharacter(sprite, nm, atlasPath, skeletonPath);
+			ch.convertedFromVersion = convFrom;
+			ch.convertLossCount = convLoss;
 			for (anim in skeletonData.animations)
 				ch.animList.push(anim.name);
 			for (skin in skeletonData.skins)
@@ -1579,6 +1890,13 @@ class SpineViewerState extends MusicBeatState
 			fitCharacterToCanvas(ch, characters.length);
 
 		characters.push(ch);
+		#if sys
+		// 记录骨架版本：只要源文件版本不是 4.2.9 就给出中性版本提示；
+		// 预设批量导入时仍用下方提示，避免覆盖「已导入 N 个角色」。
+		ch.skeletonVersion = detectSkeletonVersion(skeletonPath);
+		if (ch.skeletonVersion != null && ch.skeletonVersion != SPINE_RUNTIME_VERSION)
+			showHint(StringTools.replace(Language.get('spine_compat_loaded'), '{0}', 'Spine ' + ch.skeletonVersion));
+		#end
 			return ch;
 		}
 		catch (e:Dynamic)
@@ -1765,6 +2083,7 @@ class SpineViewerState extends MusicBeatState
 			if (filter.length > 0 && name.toLowerCase().indexOf(filter) < 0) continue;
 			var wrapped = wrapAnimName(name, maxChars);
 			var btn:Button = EditorUITheme.button(wrapped.text, function() playAnimation(name));
+			btn.addClass('ed-glass-item');
 			btn.id = name; // 保留完整动画名供高亮匹配，显示文本可为多行
 			btn.width = RIGHT_W - 36;
 			btn.height = 32 + (wrapped.lines - 1) * 20;
@@ -1797,32 +2116,48 @@ class SpineViewerState extends MusicBeatState
 		return {text: out.join('\n'), lines: out.length};
 	}
 
+	/** 多层叠加时按轨道索引给动画按钮上不同颜色（同一动画出现在多层时取最低层颜色） */
 	function refreshAnimHighlights():Void
 	{
-		var active:Map<String, Bool> = new Map();
+		var active:Map<String, Int> = new Map();
 		if (activeChar != null)
-			for (a in activeChar.trackAnims)
-				active.set(a, true);
+			for (track in activeChar.trackAnims.keys())
+			{
+				var anim:String = activeChar.trackAnims.get(track);
+				if (anim == null) continue;
+				var prev:Null<Int> = active.get(anim);
+				if (prev == null || track < prev) active.set(anim, track);
+			}
 		for (btn in animButtons)
 		{
-			if (active.exists(btn.id)) btn.addClass('accent');
-			else btn.removeClass('accent');
+			btn.removeClass('accent');
+			for (t in 0...6) btn.removeClass('track-' + t);
+			var track:Null<Int> = active.get(btn.id);
+			if (track != null)
+			{
+				if (track == 0) btn.addClass('accent');
+				btn.addClass('track-' + (track >= 5 ? 5 : track));
+			}
 		}
 	}
 
-	/** 重建左侧角色列表（仅在角色增删或筛选文字变化时调用）；选中切换走增量高亮 */
+	/** 重建左侧角色列表：与右侧动画列表一样支持多行折行，保持 20px 点阵字号不缩小 */
 	function rebuildCharList():Void
 	{
 		var filter:String = (charFilterInput != null) ? charFilterInput.text.trim().toLowerCase() : '';
 		charListBox.removeAllComponents();
 		charButtons = [];
+		var btnW:Float = LEFT_W - 34;
+		var maxChars:Int = Std.int((btnW - 12) / 11); // 20px Fusion Pixel 约 11px/ASCII 字符
 		for (c in characters)
 		{
 			if (filter.length > 0 && c.name.toLowerCase().indexOf(filter) < 0) continue;
 			var isActive:Bool = (c == activeChar);
-			var btn:Button = EditorUITheme.button(c.name, function() selectChar(c), isActive ? 'accent' : '');
-			btn.width = LEFT_W - 26;
-			btn.height = 36;
+			var wrapped = wrapAnimName(c.name, maxChars);
+			var btn:Button = EditorUITheme.button(wrapped.text, function() selectChar(c), isActive ? 'accent' : '');
+			btn.addClass('ed-glass-item');
+			btn.width = btnW;
+			btn.height = 32 + (wrapped.lines - 1) * 20;
 			charListBox.addComponent(btn);
 			charButtons.push(btn);
 		}
@@ -2054,7 +2389,9 @@ class SpineViewerState extends MusicBeatState
 	{
 		if (trackLabel == null || activeChar == null)
 			return;
-		trackLabel.text = StringTools.replace(Language.get('spine_layer_label'), '{0}', Std.string(activeChar.currentTrack));
+		var t:Int = activeChar.currentTrack;
+		trackLabel.text = StringTools.replace(Language.get('spine_layer_label'), '{0}', Std.string(t));
+		trackLabel.color = TRACK_COLORS[Std.int(Math.min(Math.max(t, 0), TRACK_COLORS.length - 1))];
 	}
 
 	// ------------------------------------------------------------------
@@ -2260,11 +2597,13 @@ class SpineViewerState extends MusicBeatState
 
 	function isOverUI(px:Float, py:Float):Bool
 	{
-		// 四区编辑器边框：工具栏 / 左侧角色列表 / 右侧检查器 / 底部状态栏
+		// 四区编辑器边框：工具栏 / 左侧角色列表 / 右侧检查器 / 底部状态栏（侧栏可隐藏）
 		if (py <= TOP_BAR_H) return true;
 		if (py >= FlxG.height - STATUS_H) return true;
-		if (px <= LEFT_W) return true;
-		if (px >= FlxG.width - RIGHT_W) return true;
+		// 收起后仍留在屏幕边缘的三角把手
+		if (px <= 24 || px >= FlxG.width - 24) return true;
+		if (px <= (leftPanelVisible ? LEFT_W : 0)) return true;
+		if (px >= FlxG.width - (rightPanelVisible ? RIGHT_W : 0)) return true;
 		return false;
 	}
 
@@ -2285,9 +2624,13 @@ class SpineViewerState extends MusicBeatState
 				resetCamera();
 		}
 
-		// Ctrl + 鼠标滚轮：缩放当前选中角色；普通滚轮不再缩放（右栏滚轮由 ScrollView 接管）
+		// Ctrl + 鼠标滚轮：缩放当前选中角色；Shift 再乘 4 倍速度（原 Psych shiftMult 约定）
+		// 普通滚轮不再缩放（左右栏滚轮由 ScrollView 接管）
 		if (FlxG.mouse.wheel != 0 && FlxG.keys.pressed.CONTROL && activeChar != null)
-			zoomActive(Math.pow(1.12, FlxG.mouse.wheel));
+		{
+			var wheelMult:Float = FlxG.keys.pressed.SHIFT ? 4 : 1;
+			zoomActive(Math.pow(1.12, FlxG.mouse.wheel * wheelMult));
+		}
 
 		// Drag to move: a specific character if one was grabbed, else pan all.
 		var mx:Float = FlxG.mouse.x;
@@ -2348,7 +2691,22 @@ class SpineViewerState extends MusicBeatState
 		{
 			var mx:Float = FlxG.mouse.x;
 			var my:Float = FlxG.mouse.y;
-			if (!isOverUI(mx, my))
+			var hitHandle:Bool = false;
+			if (leftHandle != null && leftHandle.visible
+				&& mx >= leftHandle.x && mx <= leftHandle.x + leftHandle.width
+				&& my >= leftHandle.y && my <= leftHandle.y + leftHandle.height)
+			{
+				toggleLeftPanel();
+				hitHandle = true;
+			}
+			else if (rightHandle != null && rightHandle.visible
+				&& mx >= rightHandle.x && mx <= rightHandle.x + rightHandle.width
+				&& my >= rightHandle.y && my <= rightHandle.y + rightHandle.height)
+			{
+				toggleRightPanel();
+				hitHandle = true;
+			}
+			if (!hitHandle && !isOverUI(mx, my))
 			{
 				// Only an opaque-pixel hit selects and starts a drag. Clicking
 				// the transparent gap does nothing (no drag, no pan).
@@ -2425,6 +2783,8 @@ class SpineViewerState extends MusicBeatState
 
 		updateMemText();
 		updateInfo();
+		updateHandles(elapsed);
+		updateHintTransition(elapsed);
 		super.update(elapsed);
 	}
 
@@ -2524,15 +2884,86 @@ class SpineViewerState extends MusicBeatState
 				animStr = parts.join("  ");
 			}
 		}
-		infoLabel.text = charInfo + 'Zoom: ${zoomPct}%   Anim: ${animStr}   Skin: ${skin}';
+		// 显示源骨架的 Spine 版本，不限版本（含 4.2.9 与转换前的 4.1 / 4.3 等）
+		var ver:String = (activeChar != null && activeChar.skeletonVersion != null && activeChar.skeletonVersion.length > 0)
+			? activeChar.skeletonVersion : '—';
+		var wantW:Float = FlxG.width - 392;
+		if (infoLabel.width != wantW) infoLabel.width = wantW;
+		var tail:String = 'Zoom: ${zoomPct}%   Anim: ${animStr}   Skin: ${skin}   Spine: ${ver}';
+		// Fusion Pixel 20px 的 ASCII 字宽约 12px；超宽时优先压缩角色名，
+		// 保证 Zoom / Anim / Skin / Spine 始终完整（右对齐贴右边缘），极端情况裁左侧前缀。
+		var maxChars:Int = Std.int((wantW - 8) / 12);
+		var idxTag:String = activeChar != null ? ' (${idx + 1}/${n})  ' : '  ';
+		var txt:String = charInfo + tail;
+		if (maxChars > 8 && txt.length > maxChars && activeChar != null)
+		{
+			var budget:Int = maxChars - tail.length - 'Char: '.length - idxTag.length - 1;
+			if (budget >= 1)
+			{
+				var nm:String = activeChar.name;
+				if (nm.length > budget) nm = nm.substr(0, budget) + '…';
+				txt = 'Char: ' + nm + idxTag + tail;
+			}
+		}
+		if (maxChars > 4 && txt.length > maxChars)
+			txt = '…' + txt.substr(txt.length - (maxChars - 1));
+		infoLabel.text = txt;
 	}
 
+	/** 显示提示并重启 3s 计时；渐隐/渐显期间重复调用可随时打断并平滑反向 */
 	function showHint(msg:String):Void
 	{
 		if (hintLabel != null)
 		{
 			hintLabel.text = msg;
+			hintLabel.width = hintBarWidth(msg);
+			hintLabel.syncComponentValidation(false);
 			hintLabel.visible = true;
+		}
+		hintActive = true;
+		hintTimer = HINT_DURATION;
+	}
+
+	/** 按 Fusion Pixel 20px 点阵字宽估算提示条宽度，让底板贴合文本而非铺满整行 */
+	static function hintBarWidth(msg:String):Float
+	{
+		if (msg == null) return 100;
+		var est:Float = 16; // 左右内边距与边框
+		for (i in 0...msg.length)
+		{
+			var code:Int = StringTools.fastCodeAt(msg, i);
+			est += (code == '\n'.code) ? 0 : (code > 127 ? 20 : 12);
+		}
+		return FlxMath.bound(est, 100, FlxG.width - 16);
+	}
+
+	/** 提示 3s 后纯透明度渐隐/渐显，支持随时打断；所有面板布局保持固定，杜绝底边错位 */
+	function updateHintTransition(elapsed:Float):Void
+	{
+		if (hintActive)
+		{
+			hintTimer -= elapsed;
+			if (hintTimer <= 0) hintActive = false;
+		}
+		var targetA:Float = hintActive ? 1 : 0;
+		if (Math.abs(hintAlpha - targetA) <= 0.005)
+		{
+			if (hintAlpha != targetA)
+			{
+				hintAlpha = targetA;
+				if (hintLabel != null)
+				{
+					hintLabel.alpha = hintAlpha;
+					hintLabel.visible = hintAlpha > 0.01;
+				}
+			}
+			return;
+		}
+		hintAlpha += (targetA - hintAlpha) * (1 - Math.exp(-10 * elapsed));
+		if (hintLabel != null)
+		{
+			hintLabel.alpha = hintAlpha;
+			hintLabel.visible = hintAlpha > 0.01;
 		}
 	}
 
@@ -2661,6 +3092,11 @@ private class SpineCharacter
 	public var name:String;
 	public var atlasPath:String;
 	public var skeletonPath:String;
+	// 骨架文件的 Spine 版本（如 "4.2.8"）；null 表示未检测到（非 sys 平台）
+	public var skeletonVersion:String = null;
+	// 实时内存转换的源版本与有损项数量（null 表示未经转换）
+	public var convertedFromVersion:String = null;
+	public var convertLossCount:Int = 0;
 	public var animList:Array<String>;
 	public var currentAnim:String;
 	public var skinNames:Array<String>;
