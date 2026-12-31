@@ -93,6 +93,7 @@ jobs:
           p="$(haxelib config | sed 's|[\\/]$||')"
           echo "path=$p" >> "$GITHUB_OUTPUT"
 
+      # 缓存 key 只看 setup/*：改 Project.xml 里的资源/define 不该让 haxelib 缓存失配。
       - name: Cache Haxe & hxcpp
         id: cache-haxe
         uses: actions/cache@v4
@@ -101,9 +102,31 @@ jobs:
             ${{ steps.haxelib.outputs.path }}
             ~/.haxe
             ~/.hxcpp
-          key: haxe-${{ runner.os }}-${{ hashFiles('Project.xml', 'setup/*') }}
+          key: haxe-${{ runner.os }}-${{ hashFiles('setup/*') }}
           restore-keys: |
             haxe-${{ runner.os }}-
+
+      # 还原缓存后若仍要重跑 Install Libraries，必须先删掉缓存里的 git 检出。
+      # 原因：haxelib 4.1.1 的 `haxelib git <lib> <url> <commit>` 遇到已安装的 git 库时，
+      # 会问 "Overwrite branch ... [y/n/a]"；非交互默认 n 后跳过重克隆，转而执行
+      # updateByName → `git pull`。固定的旧提交处于 detached HEAD，pull 失败后
+      # Git.update 会 show-branch 找出 main 并 `checkout main --force` + pull，
+      # 把依赖悄悄换成上游最新 main（funkin.vis 2026-10-31 重写后 API 全变）。
+      # 删掉 `<lib>/git` 后 setup 脚本会当作全新安装，按固定提交重新克隆。
+      - name: Purge cached git checkouts
+        if: steps.cache-haxe.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          HAXELIB_DIR: ${{ steps.haxelib.outputs.path }}
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            HAXELIB_DIR="$(cygpath -u "$HAXELIB_DIR")"
+          fi
+          shopt -s nullglob
+          for dir in "$HAXELIB_DIR"/*/git; do
+            echo "removing cached checkout: $dir"
+            rm -rf "$dir"
+          done
 
       # hxcpp 生成的 C++ 与 .o 全在 export/release/<target>/obj（约 0.9GB/平台），
       # 以前完全没缓存，每个平台每次都从零编译 ~2400 个 C++ 文件。
