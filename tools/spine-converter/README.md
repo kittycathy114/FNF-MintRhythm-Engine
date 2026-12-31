@@ -40,8 +40,8 @@ spc_convert(data, len, {struct_size=40, target_version="4.2.9"}, NULL, &res)
 
 | 平台 | 查找方式 | 放置位置 |
 |---|---|---|
-| Windows | `LoadLibraryW(L"spine_converter.dll")` | 可执行文件同目录（`export/release/windows/bin/`，已就位） |
-| Linux | `dlopen("libspine_converter.so")` → `./libspine_converter.so` → `/proc/self/exe` 同目录 | `export/release/linux/bin/`（已就位） |
+| Windows | `LoadLibraryW("spine_converter.dll")` → `assets/spc/spine_converter.dll` | `Project.xml` 通过 `<assets ... rename="spc" include="spine_converter.dll" if="windows"/>` 自动部署，重建不会丢失 |
+| Linux | `dlopen("libspine_converter.so")` → `./libspine_converter.so` → `./assets/spc/libspine_converter.so` → `/proc/self/exe` 同目录 | `Project.xml` 自动部署到 `assets/spc/`，运行目录也放一份 |
 | Android | `dlopen("libspine_converter.so")`（系统 nativeLibraryDir） | APK `lib/<abi>/`；`project/android/native-template/android/template/app/build.gradle` 已配置自动把 `bin/android/` 加入 `jniLibs.srcDirs`，无需手动复制 |
 
 > Android 官方包只提供 `arm64-v8a` 与 `x86_64`，没有 `armeabi-v7a`（32 位）。32 位 APK 上转换库不可用，Viewer 会显示明确的「当前平台缺少 spine-converter 动态库」提示，4.2.x 骨架仍由内置 break-fix 正常显示。APK 应附带 `LICENSE` 与 `LICENSE-MIT`（已放入 Android assets 与 Windows/Linux 运行目录）。

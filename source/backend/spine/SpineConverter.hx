@@ -16,7 +16,11 @@ package backend.spine;
 static void *spc_h = NULL;
 #ifdef _WIN32
 #include <windows.h>
-static void *spc_load(void) { return (void *)LoadLibraryW(L"spine_converter.dll"); }
+static void *spc_load(void) {
+	void *h = (void *)LoadLibraryW(L"spine_converter.dll");
+	if (!h) h = (void *)LoadLibraryW(L"assets/spc/spine_converter.dll");
+	return h;
+}
 static void *spc_sym(void *h, const char *n) { return h ? (void *)GetProcAddress((HMODULE)h, n) : NULL; }
 #else
 #include <dlfcn.h>
@@ -25,6 +29,7 @@ static void *spc_sym(void *h, const char *n) { return h ? (void *)GetProcAddress
 static void *spc_load(void) {
 	void *h = dlopen("libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
 	if (!h) h = dlopen("./libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
+	if (!h) h = dlopen("./assets/spc/libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
 	if (!h) {
 		char buf[4096];
 		ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
