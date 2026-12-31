@@ -2,6 +2,7 @@ package states.stages.objects;
 
 #if funkin.vis
 import funkin.vis.dsp.SpectralAnalyzer;
+import backend.audio.StreamSpectralAnalyzer;
 #end
 
 class ABotSpeaker extends FlxSpriteGroup
@@ -120,21 +121,60 @@ class ABotSpeaker extends FlxSpriteGroup
 	#if funkin.vis
 	public function initAnalyzer()
 	{
-		// 流式音频没有完整 PCM（buffer.data 为空），频谱分析无法工作，跳过即可
-		@:privateAccess
-		if (snd == null || snd._channel == null || snd._channel.__audioSource == null
-			|| snd._channel.__audioSource.buffer == null
-			|| snd._channel.__audioSource.buffer.data == null
-			|| snd._channel.__audioSource.buffer.data.length == 0) return;
+		disposeAnalyzer();
+		if (snd == null) return;
 
+		// 流式音频没有完整 PCM（buffer.data 为空），改走按播放位置解码窗口的流式分析器。
+		// 仅当分析对象就是当前主音乐时启用：StreamSpectralAnalyzer 的取样时间取自
+		// FlxG.sound.music.time，与其它音源的播放游标无关，避免 mod 把 snd 指向别的声音时取错时间。
 		@:privateAccess
-		analyzer = new SpectralAnalyzer(snd._channel.__audioSource, 7, 0.1, 40);
-	
+		var musicSound:flash.media.Sound = (snd == FlxG.sound.music && snd._sound != null) ? snd._sound : null;
+		var streamPath:String = Paths.findStreamSoundPath(musicSound);
+		if (streamPath != null)
+		{
+			try
+			{
+				analyzer = new StreamSpectralAnalyzer(streamPath, VIZ_MAX, 0.1, 40);
+			}
+			catch (e:Dynamic)
+			{
+				analyzer = null;
+			}
+		}
+
+		// 整首解码 / 流式分析器创建失败时回退原逻辑（对外 API 完全一致）
+		if (analyzer == null)
+		{
+			@:privateAccess
+			if (snd._channel == null || snd._channel.__audioSource == null
+				|| snd._channel.__audioSource.buffer == null
+				|| snd._channel.__audioSource.buffer.data == null
+				|| snd._channel.__audioSource.buffer.data.length == 0) return;
+
+			@:privateAccess
+			analyzer = new SpectralAnalyzer(snd._channel.__audioSource, VIZ_MAX, 0.1, 40);
+		}
+
 		#if !web
 		// On native it uses FFT stuff that isn't as optimized as the direct browser stuff we use on HTML5
 		// So we want to manually change it!
 		analyzer.fftN = 256;
 		#end
+	}
+
+	function disposeAnalyzer():Void
+	{
+		if (analyzer != null && Std.isOfType(analyzer, StreamSpectralAnalyzer))
+		{
+			try (cast analyzer : StreamSpectralAnalyzer).dispose() catch (e:Dynamic) {}
+		}
+		analyzer = null;
+	}
+
+	override public function destroy():Void
+	{
+		disposeAnalyzer();
+		super.destroy();
 	}
 	#end
 
