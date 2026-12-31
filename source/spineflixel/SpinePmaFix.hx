@@ -19,6 +19,20 @@ class SpinePmaFix
 {
 	public static function unpremultiplyIfNeeded(bmp:BitmapData):Void
 	{
+		// Never let a platform-specific pixel access failure break character loading;
+		// worst case the page keeps its premultiplied data (dark edges only).
+		try
+		{
+			unpremultiplyImpl(bmp);
+		}
+		catch (e:Dynamic)
+		{
+			trace('SpinePmaFix skipped (pixel access unavailable): ' + Std.string(e));
+		}
+	}
+
+	static function unpremultiplyImpl(bmp:BitmapData):Void
+	{
 		if (bmp == null || !bmp.readable)
 			return;
 		var bytes:ByteArray = bmp.getPixels(bmp.rect);

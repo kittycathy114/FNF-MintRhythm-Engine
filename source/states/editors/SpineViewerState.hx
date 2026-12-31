@@ -1904,7 +1904,13 @@ class SpineViewerState extends MusicBeatState
 			var detail:String = Std.string(e);
 			#if sys
 			var skelVer:String = detectSkeletonVersion(skeletonPath);
-			if (skelVer != null && skeletonVersionNewerThanRuntime(skelVer))
+			var parts:Array<String> = skelVer != null ? skelVer.split('.') : [];
+			var non42:Bool = parts.length >= 2 && (parts[0] != '4' || parts[1] != '2');
+			if (non42 && !backend.spine.SpineConverter.isAvailable())
+			{
+				showHint(StringTools.replace(Language.get('spine_err_converter_missing'), '{0}', skelVer));
+			}
+			else if (skelVer != null && skeletonVersionNewerThanRuntime(skelVer))
 			{
 				showHint(StringTools.replace(
 					StringTools.replace(Language.get('spine_err_version_mismatch'), '{0}', skelVer),

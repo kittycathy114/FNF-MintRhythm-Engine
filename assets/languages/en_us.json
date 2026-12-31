@@ -715,6 +715,7 @@
   "spine_err_skel_missing": "Skeleton file not found: {0}",
   "spine_err_load_failed": "Load failed: {0}",
   "spine_err_version_mismatch": "Failed to parse skeleton version {0} (runtime 4.2.9). Check that the file is intact and that spine-haxe has the break-fix patch applied ({1})",
+  "spine_err_converter_missing": "spine-converter library is missing on this platform; cannot load Spine {0} skeleton (4.2.x only)",
   "spine_compat_loaded": "Loaded skeleton Spine {0}",
   "spine_added_char": "Added character: {0}",
   "spine_compat_suffix": "(skeleton version Spine {0})",

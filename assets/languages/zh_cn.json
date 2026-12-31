@@ -720,6 +720,7 @@
   "spine_err_skel_missing": "骨架文件不存在: {0}",
   "spine_err_load_failed": "加载失败: {0}",
   "spine_err_version_mismatch": "骨架版本 {0} 解析失败（运行时 4.2.9）：请检查文件是否完整，或确认 spine-haxe 已应用 break-fix 补丁（{1}）",
+  "spine_err_converter_missing": "当前平台缺少 spine-converter 动态库，无法加载 Spine {0} 骨架（仅支持 4.2.x）",
   "spine_compat_loaded": "已加载骨架 Spine {0}",
   "spine_added_char": "已添加角色：{0}",
   "spine_compat_suffix": "（骨架版本 Spine {0}）",
