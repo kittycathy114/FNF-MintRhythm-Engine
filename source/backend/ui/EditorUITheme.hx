@@ -15,6 +15,7 @@ import haxe.ui.containers.HBox;
 import haxe.ui.containers.ScrollView;
 import haxe.ui.containers.VBox;
 import haxe.ui.constants.ScrollMode;
+import haxe.ui.constants.ScrollPolicy;
 import haxe.ui.data.ArrayDataSource;
 import haxe.ui.events.MouseEvent;
 import haxe.ui.events.UIEvent;
@@ -146,6 +147,22 @@ class EditorUITheme
 			.ed-label.ed-hint-bar { background-color: #161624; background-opacity: 0.82; border: 1px solid #6A668A; border-radius: 3px; padding: 0px 6px; }
 			/* 底部状态栏右侧信息：文本贴右边缘，与左侧 RAM 行对称 */
 			.ed-label.ed-info-right { text-align: right; }
+			/* 角色帧率下拉：本体与弹出列表统一 Fusion Pixel 点阵字体和深紫半透明皮肤 */
+			.ed-dropdown.dropdown { font-name: ${fontName}; font-size: ${FONT_SIZE}px; color: #F2F0FA; background-color: #1E1E2C; background-opacity: 0.72; border: 1px solid #5C5C78; border-radius: 4px; padding: 4px 8px; }
+			.ed-dropdown.dropdown:hover { border-color: #7A7A9C; }
+			.ed-dropdown.dropdown:down { border-color: #A89BF2; background-color: #2C2C3E; }
+			.ed-dropdown.dropdown .itemrenderer .label { font-name: ${fontName}; font-size: ${FONT_SIZE}px; color: #F2F0FA; }
+			.ed-fps-dropdown-popup { background-color: #242438; background-opacity: 0.96; border: 1px solid #8A7BD8; border-radius: 4px; padding: 2px; }
+			.ed-fps-dropdown-popup > .scrollview, .ed-fps-dropdown-popup > .scrollview:active { background-color: #242438; background-opacity: 0.96; border: none; }
+			.ed-fps-dropdown-popup .scroll { background-color: #8A7BD8; background-opacity: 0.7; }
+			.ed-fps-dropdown-popup .listview .listview-contents > .itemrenderer { padding: 5px 10px; background-color: #2C2C3E; background-opacity: 0.96; }
+			.ed-fps-dropdown-popup .listview .listview-contents > .itemrenderer .label { font-name: ${fontName}; font-size: ${FONT_SIZE}px; color: #F2F0FA; }
+			.ed-fps-dropdown-popup .listview .listview-contents > .itemrenderer:hover { background-color: #4A4A66; }
+			.ed-fps-dropdown-popup .listview .listview-contents > .itemrenderer:hover .label { color: #FFFFFF; }
+			.ed-fps-dropdown-popup .listview .listview-contents > .itemrenderer:selected { background-color: #5A4FA0; }
+			.ed-fps-dropdown-popup .listview .listview-contents > .itemrenderer:selected .label { color: #FFFFFF; }
+			/* HaxeUI LabelLayout 固定 top=paddingTop 不做内部垂直居中；并排标签补顶部内边距以对齐按钮/输入框文字 */
+			.ed-label.ed-top-label { padding-top: 6px; }
 		');
 	}
 
@@ -356,6 +373,9 @@ class EditorUITheme
 		s.height = height;
 		s.autoHideScrolls = false;
 		s.scrollMode = ScrollMode.INERTIAL;
+		// Editor lists are strictly vertical: never allow horizontal dragging or
+		// Shift+wheel to shift the list contents sideways.
+		s.horizontalScrollPolicy = ScrollPolicy.NEVER;
 		return s;
 	}
 

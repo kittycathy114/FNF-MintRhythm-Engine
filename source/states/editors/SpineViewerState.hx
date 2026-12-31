@@ -19,6 +19,7 @@ import haxe.ui.core.Component;
 import haxe.ui.core.Screen;
 import haxe.ui.components.Button;
 import haxe.ui.components.CheckBox;
+import haxe.ui.components.DropDown;
 import haxe.ui.components.Label;
 import haxe.ui.components.HorizontalSlider;
 import haxe.ui.components.TextArea;
@@ -178,6 +179,12 @@ class SpineViewerState extends MusicBeatState
 	var memLabel:Label;
 	var memPeak:Float = 0;
 	var trackLabel:Label;
+
+	// 角色动画/物理更新帧率上限（0 = 不限）；只作用于本编辑器内的角色，
+	// 不影响 UI、画布拖动与输入刷新。桌面默认 120，移动端默认 30。
+	static final CHAR_FPS_CHOICES:Array<Int> = [24, 30, 45, 60, 90, 120, 165, 0];
+	var charFpsDropDown:DropDown;
+	var charFps:Float = 0;
 
 	var dragging:Bool = false;
 	var dragStartMouseX:Float = 0;
@@ -438,11 +445,24 @@ class SpineViewerState extends MusicBeatState
 		globalToggles.verticalAlign = 'center';
 		loopBtn = makeCheck(true, function(_) toggleLoop());
 		globalToggles.addComponent(loopBtn);
+		// 复选框与文字保持同组对齐，不单独给 Label 加顶部补偿
 		globalToggles.addComponent(EditorUITheme.label(Language.get('spine_loop')));
 		musicBtn = makeCheck(true, function(_) toggleMusic());
 		globalToggles.addComponent(musicBtn);
 		globalToggles.addComponent(EditorUITheme.label(Language.get('spine_music')));
 		row2.addComponent(globalToggles);
+		row2.addComponent(fixedLabel('|', 8, 'muted'));
+		var defaultFpsIdx:Int = #if mobile 1 #else 5 #end; // 30 on mobile, 120 on desktop
+		charFps = CHAR_FPS_CHOICES[defaultFpsIdx];
+		var fpsLabels:Array<String> = [];
+		for (v in CHAR_FPS_CHOICES)
+			fpsLabels.push(v == 0 ? Language.get('spine_fps_unlimited') : Std.string(v) + ' FPS');
+		row2.addComponent(fixedLabel(Language.get('spine_char_fps'), 100, 'muted'));
+		charFpsDropDown = EditorUITheme.dropDown(fpsLabels, defaultFpsIdx, onCharFpsChanged);
+		charFpsDropDown.id = 'ed-fps-dropdown'; // popup 会加 ed-fps-dropdown-popup 类用于主题化
+		charFpsDropDown.dropdownSize = CHAR_FPS_CHOICES.length;
+		charFpsDropDown.width = 140; charFpsDropDown.height = 32;
+		row2.addComponent(charFpsDropDown);
 		var sp2:Box = new Box(); sp2.percentWidth = 100;
 		row2.addComponent(sp2);
 		row2.addComponent(fixedButton(Language.get('spine_back'), requestExit, 90, 32, 'ed-tab'));
@@ -872,6 +892,7 @@ class SpineViewerState extends MusicBeatState
 	{
 		var l:Label = EditorUITheme.label(text, cls);
 		l.width = w;
+		if (text != '|') l.addClass('ed-top-label');
 		return l;
 	}
 
@@ -1759,6 +1780,7 @@ class SpineViewerState extends MusicBeatState
 
 			var stateData:AnimationStateData = new AnimationStateData(skeletonData);
 			var sprite:NoCullSkeletonSprite = new NoCullSkeletonSprite(skeletonData, stateData);
+			sprite.updateRate = charFps;
 			if (def != null)
 			{
 				sprite.x = def.x;
@@ -2826,6 +2848,11 @@ class SpineViewerState extends MusicBeatState
 			bgm.volume = FlxMath.lerp(bgm.volume, targetVol, 1 - Math.exp(-6 * elapsed));
 		}
 
+		// HaxeUI's inertial ScrollView still writes hscroll.pos on horizontal drag
+		// even when horizontalScrollPolicy == NEVER; pin horizontal offset to 0.
+		if (leftScroll != null && leftScroll.hscrollPos != 0) leftScroll.hscrollPos = 0;
+		if (rightScroll != null && rightScroll.hscrollPos != 0) rightScroll.hscrollPos = 0;
+
 		updateMemText();
 		updateInfo();
 		updateHandles(elapsed);
@@ -2903,6 +2930,21 @@ class SpineViewerState extends MusicBeatState
 	// ------------------------------------------------------------------
 	// Helpers
 	// ------------------------------------------------------------------
+	function onCharFpsChanged(idx:Int):Void
+	{
+		if (idx < 0 || idx >= CHAR_FPS_CHOICES.length) return;
+		charFps = CHAR_FPS_CHOICES[idx];
+		applyCharFps();
+		var label:String = charFps == 0 ? Language.get('spine_fps_unlimited') : Std.string(Std.int(charFps)) + ' FPS';
+		showHint(StringTools.replace(Language.get('spine_fps_set'), '{0}', label));
+	}
+
+	function applyCharFps():Void
+	{
+		for (c in characters)
+			if (c.sprite != null) c.sprite.updateRate = charFps;
+	}
+
 	function updateInfo():Void
 	{
 		if (infoLabel == null)

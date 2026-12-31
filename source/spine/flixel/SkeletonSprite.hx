@@ -74,6 +74,9 @@ class SkeletonSprite extends FlxObject {
 
 	public var offsetX = .0;
 	public var offsetY = .0;
+	/** 0 = update animation/physics every frame; >0 = cap updates to this many per second. */
+	public var updateRate:Float = 0;
+	var _rateAccum:Float = 0;
 	public var alpha = 1.; // TODO: clamp
 	public var color:FlxColor = 0xffffff;
 	public var flipX(default, set):Bool = false;
@@ -170,6 +173,21 @@ class SkeletonSprite extends FlxObject {
 
 	override public function update(elapsed:Float):Void {
 		super.update(elapsed);
+		// Fully transparent / dead sprites are never drawn, so skip bone, physics
+		// and animation solving for them. With several characters on screen this
+		// avoids the most expensive CPU work for hidden ones, with zero visual change.
+		if (!exists || alpha <= 0)
+			return;
+		if (updateRate > 0)
+		{
+			var step:Float = 1 / updateRate;
+			_rateAccum += elapsed;
+			if (_rateAccum < step)
+				return;
+			_rateAccum -= step;
+			if (_rateAccum > step) _rateAccum = 0; // discard backlog after a long stall
+			elapsed = step;
+		}
 		state.update(elapsed);
 		state.apply(skeleton);
 		this.beforeUpdateWorldTransforms(this);
@@ -225,7 +243,7 @@ class SkeletonSprite extends FlxObject {
 				region.computeWorldVertices(slot, worldVertices, 0, clippedVertexSize);
 
 				mesh = getFlixelMeshFromRendererAttachment(region);
-				mesh.graphic = region.region.texture;
+				if (mesh.graphic != region.region.texture) mesh.graphic = region.region.texture;
 				triangles = QUAD_INDICES;
 				uvs = region.uvs;
 				attachmentColor = region.color;
@@ -239,7 +257,7 @@ class SkeletonSprite extends FlxObject {
 				meshAttachment.computeWorldVertices(slot, 0, meshAttachment.worldVerticesLength, worldVertices, 0, clippedVertexSize);
 
 				mesh = getFlixelMeshFromRendererAttachment(meshAttachment);
-				mesh.graphic = meshAttachment.region.texture;
+				if (mesh.graphic != meshAttachment.region.texture) mesh.graphic = meshAttachment.region.texture;
 				triangles = meshAttachment.triangles;
 				uvs = meshAttachment.uvs;
 				attachmentColor = meshAttachment.color;
@@ -253,11 +271,13 @@ class SkeletonSprite extends FlxObject {
 			}
 
 			if (mesh != null) {
-				// cannot use directly mesh.color.setRGBFloat otherwise the setter won't be called and transfor color not set
-				mesh.color = FlxColor.fromRGBFloat(skeleton.color.r * slot.color.r * attachmentColor.r * color.redFloat,
-					skeleton.color.g * slot.color.g * attachmentColor.g * color.greenFloat,
-					skeleton.color.b * slot.color.b * attachmentColor.b * color.blueFloat, 1);
-				mesh.alpha = skeleton.color.a * slot.color.a * attachmentColor.a * alpha;
+				// Avoid touching FlxSprite color/alpha setters (and rebuilding colorTransform)
+				// when the computed tint has not changed.
+				mesh.applyTint(
+					FlxColor.fromRGBFloat(skeleton.color.r * slot.color.r * attachmentColor.r * color.redFloat,
+						skeleton.color.g * slot.color.g * attachmentColor.g * color.greenFloat,
+						skeleton.color.b * slot.color.b * attachmentColor.b * color.blueFloat, 1),
+					skeleton.color.a * slot.color.a * attachmentColor.a * alpha);
 
 				if (clipper.isClipping()) {
 					clipper.clipTriangles(worldVertices, triangles, triangles.length, uvs);
@@ -302,8 +322,7 @@ class SkeletonSprite extends FlxObject {
 					// FIX: always set mesh position regardless of angle
 					mesh.x = x + offsetX;
 					mesh.y = y + offsetY;
-					mesh.indices = Vector.ofArray(triangles);
-					mesh.uvtData = Vector.ofArray(uvs);
+					mesh.setStaticGeometry(uvs, triangles);
 				}
 
 				mesh.antialiasing = antialiasing;
