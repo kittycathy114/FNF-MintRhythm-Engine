@@ -51,6 +51,15 @@ class SpineViewerTextureLoader implements TextureLoader
 		if (bitmapData == null)
 			throw new SpineException("Could not load atlas page texture: " + fullPath);
 
+		// Atlas declares premultiplied alpha (pma:true); OpenFL/Flixel always uses
+		// BlendMode.NORMAL for spine BlendMode.normal, so convert to straight alpha
+		// once here to avoid dark outlines around every attachment.
+		if (page.pma)
+		{
+			SpinePmaFix.unpremultiplyIfNeeded(bitmapData);
+			page.pma = false;
+		}
+
 		var texture:FlxGraphic = spine.flixel.SpineTexture.from(bitmapData);
 		texture.destroyOnNoUse = false;
 		page.texture = texture;

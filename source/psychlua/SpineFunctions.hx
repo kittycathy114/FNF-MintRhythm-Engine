@@ -100,6 +100,13 @@ class ModSpineTextureLoader implements TextureLoader
 			throw new spine.SpineException("Could not load atlas page texture " + fullPath);
 		}
 
+		// Same PMA fix as SpineViewerTextureLoader: convert premultiplied atlas
+		// pages to straight alpha so BlendMode.NORMAL doesn't double-multiply RGB.
+		if(page.pma) {
+			spineflixel.SpinePmaFix.unpremultiplyIfNeeded(bitmapData);
+			page.pma = false;
+		}
+
 		FunkinLua.luaTrace('ModSpineTextureLoader: Loaded texture: ' + fullPath);
 		var texture:FlxGraphic = spine.flixel.SpineTexture.from(bitmapData);
 		texture.destroyOnNoUse = false;
