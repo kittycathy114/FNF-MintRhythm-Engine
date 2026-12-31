@@ -162,8 +162,13 @@ jobs:
     # 发布门禁：本次勾选的平台必须「全部」构建成功才发布。
     # 任一选中平台 failure / cancelled / 异常 skipped，整个 Release job 直接 skipped，
     # 不会拿部分产物发一个残缺的包（`!inputs.x ||` 保证未勾选的平台不参与判定）。
+    # 注意必须用 always() 而不是 !cancelled()：未勾选的平台 job 是 skipped，
+    # GitHub 在 needs 含 skipped job 时，即使 if 条件求值为 true 也会默认跳过该 job
+    #（!cancelled() 不算可绕过 skipped 依赖的状态函数），只有显式 always() 才会继续。
+    # 取消/失败时被勾选平台的结果不是 success，下面的条件仍会求值为 false。
     if: >-
-      ${{ !cancelled() &&
+      ${{ always() &&
+          needs.commit-info.result == 'success' &&
           (inputs.windows || inputs.linux || inputs.macos_x64 || inputs.macos_arm64 || inputs.android || inputs.iOS) &&
           (!inputs.windows     || needs.build-windows.result == 'success') &&
           (!inputs.linux       || needs.build-linux.result == 'success') &&
