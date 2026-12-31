@@ -72,10 +72,10 @@
 	<!-- Assets -->
 	<assets path="assets/fonts" />
 	<assets path="assets/languages" />
-	<!-- spine-converter 1.1.1 动态库：随构建自动部署到 assets/spc/，
+	<!-- spine-converter 1.1.1 动态库：随构建自动部署到 plugins/spine/，
 	     由 SpineConverter.hx 的 C++ 桥接在运行时加载，避免重新构建时丢失 -->
-	<assets path="tools/spine-converter/bin/windows-x64" rename="spc" include="spine_converter.dll" if="windows" />
-	<assets path="tools/spine-converter/bin/linux-x64" rename="spc" include="libspine_converter.so" if="linux" />
+	<assets path="tools/spine-converter/bin/windows-x64" rename="plugins/spine" include="spine_converter.dll" if="windows" />
+	<assets path="tools/spine-converter/bin/linux-x64" rename="plugins/spine" include="libspine_converter.so" if="linux" />
 	<assets path="assets/shared"        exclude="*.ogg" if="web"/>
 	<assets path="assets/shared"        exclude="*.mp3" unless="web"/>
 	<assets path="assets/embed"         exclude="*.ogg" if="web" embed="true"/>

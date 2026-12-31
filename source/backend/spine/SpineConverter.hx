@@ -16,8 +16,27 @@ package backend.spine;
 static void *spc_h = NULL;
 #ifdef _WIN32
 #include <windows.h>
+#include <wchar.h>
 static void *spc_load(void) {
-	void *h = (void *)LoadLibraryW(L"spine_converter.dll");
+	void *h = NULL;
+	wchar_t buf[4096];
+	DWORD n = GetModuleFileNameW(NULL, buf, 4095);
+	if (n > 0 && n < 4095) {
+		buf[n] = 0;
+		wchar_t *s = wcsrchr(buf, 92);
+		if (s) {
+			*s = 0; wcscat(buf, L"/plugins/spine/spine_converter.dll");
+			h = (void *)LoadLibraryW(buf);
+			if (h) return h;
+			*s = 0; wcscat(buf, L"/plugins/spine_converter.dll");
+			h = (void *)LoadLibraryW(buf);
+			if (h) return h;
+		}
+	}
+	if (!h) h = (void *)LoadLibraryW(L"plugins/spine/spine_converter.dll");
+	if (!h) h = (void *)LoadLibraryW(L"spine_converter.dll");
+	if (!h) h = (void *)LoadLibraryW(L"plugins/spine_converter.dll");
+	if (!h) h = (void *)LoadLibraryW(L"spc/spine_converter.dll");
 	if (!h) h = (void *)LoadLibraryW(L"assets/spc/spine_converter.dll");
 	return h;
 }
@@ -27,18 +46,30 @@ static void *spc_sym(void *h, const char *n) { return h ? (void *)GetProcAddress
 #include <unistd.h>
 #include <string.h>
 static void *spc_load(void) {
-	void *h = dlopen("libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
-	if (!h) h = dlopen("./libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
-	if (!h) h = dlopen("./assets/spc/libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
-	if (!h) {
-		char buf[4096];
-		ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-		if (n > 0) {
-			buf[n] = 0;
-			char *s = strrchr(buf, \'/\');
-			if (s) { *s = 0; strcat(buf, "/libspine_converter.so"); h = dlopen(buf, RTLD_NOW | RTLD_GLOBAL); }
+	void *h = NULL;
+	char buf[4096];
+	ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+	if (n > 0) {
+		buf[n] = 0;
+		char *s = strrchr(buf, \'/\');
+		if (s) {
+			*s = 0; strcat(buf, "/plugins/spine/libspine_converter.so");
+			h = dlopen(buf, RTLD_NOW | RTLD_GLOBAL);
+			if (h) return h;
+			*s = 0; strcat(buf, "/libspine_converter.so");
+			h = dlopen(buf, RTLD_NOW | RTLD_GLOBAL);
+			if (h) return h;
+			*s = 0; strcat(buf, "/plugins/libspine_converter.so");
+			h = dlopen(buf, RTLD_NOW | RTLD_GLOBAL);
+			if (h) return h;
 		}
 	}
+	if (!h) h = dlopen("./plugins/spine/libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
+	if (!h) h = dlopen("libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
+	if (!h) h = dlopen("./libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
+	if (!h) h = dlopen("./plugins/libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
+	if (!h) h = dlopen("./spc/libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
+	if (!h) h = dlopen("./assets/spc/libspine_converter.so", RTLD_NOW | RTLD_GLOBAL);
 	return h;
 }
 static void *spc_sym(void *h, const char *n) { return h ? dlsym(h, n) : NULL; }

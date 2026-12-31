@@ -1931,35 +1931,44 @@ class SpineViewerState extends MusicBeatState
 	/** 与 Project.xml 使用的 spine-haxe 版本保持一致；升级依赖时同步修改 */
 	static final SPINE_RUNTIME_VERSION:String = '4.2.9';
 
-	/** 读取 .skel 头部或 .json 开头的 Spine 导出版本号（如 "4.2.33"）；读取失败返回 null */
+	/** 读取 .skel 头部或 .json 开头的 Spine 导出版本号（如 "4.2.33" / "3.8.96"）；读取失败返回 null */
 	function detectSkeletonVersion(path:String):String
 	{
 		#if sys
 		try
 		{
 			if (!sys.FileSystem.exists(path)) return null;
-			var head:haxe.io.Bytes = sys.io.File.getBytes(path);
+			// 版本字段总在文件头部；只读前 4KB，避免批量导入时整份大骨架读入内存
+			var maxRead:Int = 4096;
+			var total:Int = Std.int(sys.FileSystem.stat(path).size);
+			if (total <= 0) return null;
+			var head:haxe.io.Bytes = haxe.io.Bytes.alloc(total < maxRead ? total : maxRead);
+			var fin:sys.io.FileInput = sys.io.File.read(path, true);
+			try
+			{
+				fin.readBytes(head, 0, head.length);
+			}
+			catch (e:Dynamic) {}
+			fin.close();
+			var verEReg:EReg = ~/^\d+\.\d+(?:\.\d+)?[a-z0-9]*$/i;
 			if (path.toLowerCase().endsWith('.skel'))
 			{
-				var pos:Int = 8; // 8 字节 hash
-				if (head.length < pos + 1) return null;
-				var len:Int = 0, shift:Int = 0, b:Int;
-				while (true)
+				// Spine 4.x: 8 字节 hash + readString(varint) 版本
+				var v4:String = readSkelStringAt(head, 8, 32);
+				if (v4 != null && verEReg.match(v4)) return v4;
+				// Spine 3.8.x: readString(varint) hash + readString(varint) 版本
+				var hashLen:Null<Int> = readSkelVarint(head, 0);
+				if (hashLen != null && hashLen > 1 && hashLen <= 128)
 				{
-					b = head.get(pos++);
-					len |= (b & 0x7f) << shift;
-					shift += 7;
-					if ((b & 0x80) == 0 || pos >= head.length) break;
+					var verPos:Int = hashLen; // 1 字节长度前缀 + (hashLen - 1) 字节 hash
+					var v3:String = readSkelStringAt(head, verPos, 32);
+					if (v3 != null && verEReg.match(v3)) return v3;
 				}
-				len--; // BinaryInput.readString 的长度含 1 字节计数前缀
-				if (len <= 0 || len > 32 || pos + len > head.length) return null;
-				var s:String = '';
-				for (i in 0...len) s += String.fromCharCode(head.get(pos + i));
-				return s;
+				return null;
 			}
 			else
 			{
-				var txt:String = head.getString(0, Std.int(Math.min(head.length, 4096)));
+				var txt:String = head.getString(0, head.length);
 				var m:EReg = ~/"spine"\s*:\s*"([^"]+)"/;
 				return m.match(txt) ? m.matched(1) : null;
 			}
@@ -1969,6 +1978,36 @@ class SpineViewerState extends MusicBeatState
 		return null;
 		#end
 	}
+
+	#if sys
+	/** 从 bytes 的 pos 处读 Spine BinaryInput.readString：varint 长度（含计数前缀 1） */
+	static function readSkelVarint(bytes:haxe.io.Bytes, pos:Int):Null<Int>
+	{
+		if (pos < 0 || pos >= bytes.length) return null;
+		var len:Int = 0, shift:Int = 0, b:Int;
+		while (true)
+		{
+			if (pos >= bytes.length || shift > 28) return null;
+			b = bytes.get(pos++);
+			len |= (b & 0x7f) << shift;
+			shift += 7;
+			if ((b & 0x80) == 0) break;
+		}
+		return len;
+	}
+
+	static function readSkelStringAt(bytes:haxe.io.Bytes, pos:Int, maxLen:Int):Null<String>
+	{
+		var len:Null<Int> = readSkelVarint(bytes, pos);
+		if (len == null) return null;
+		var n:Int = len - 1;
+		var start:Int = pos + 1;
+		if (n <= 0 || n > maxLen || start + n > bytes.length) return null;
+		var sb:StringBuf = new StringBuf();
+		for (i in 0...n) sb.addChar(bytes.get(start + i));
+		return sb.toString();
+	}
+	#end
 
 	static function skeletonVersionNewerThanRuntime(ver:String):Bool
 	{
@@ -2870,50 +2909,53 @@ class SpineViewerState extends MusicBeatState
 			return;
 		var n:Int = characters.length;
 		var idx:Int = activeChar != null ? characters.indexOf(activeChar) : -1;
-		var charInfo:String = activeChar != null ? 'Char: ${activeChar.name} (${idx + 1}/${n})  ' : 'Char: —  ';
 		var zoomPct:Int = activeChar != null ? Math.round(Math.abs(activeChar.sprite.scaleX) * 100) : 100;
 		var skin:String = (activeChar != null && activeChar.skinNames.length > 0) ? activeChar.skinNames[activeChar.curSkin] : "—";
-		// Show every active layer as "L<track>:<anim>" (track 0 first), so the
-		// stacked animations are visible at a glance.
-		var animStr:String = "—";
-		if (activeChar != null)
-		{
-			var keys:Array<Int> = [];
-			for (k in activeChar.trackAnims.keys())
-				keys.push(k);
-			if (keys.length > 0)
-			{
-				keys.sort((a, b) -> a - b);
-				var parts:Array<String> = [];
-				for (k in keys)
-					parts.push("L" + k + ":" + activeChar.trackAnims.get(k));
-				animStr = parts.join("  ");
-			}
-		}
-		// 显示源骨架的 Spine 版本，不限版本（含 4.2.9 与转换前的 4.1 / 4.3 等）
+		// 显示源骨架的 Spine 版本，不限版本（含 3.8 / 4.1 / 4.2 / 4.3 等）
 		var ver:String = (activeChar != null && activeChar.skeletonVersion != null && activeChar.skeletonVersion.length > 0)
 			? activeChar.skeletonVersion : '—';
 		var wantW:Float = FlxG.width - 392;
 		if (infoLabel.width != wantW) infoLabel.width = wantW;
-		var tail:String = 'Zoom: ${zoomPct}%   Anim: ${animStr}   Skin: ${skin}   Spine: ${ver}';
-		// Fusion Pixel 20px 的 ASCII 字宽约 12px；超宽时优先压缩角色名，
-		// 保证 Zoom / Anim / Skin / Spine 始终完整（右对齐贴右边缘），极端情况裁左侧前缀。
-		var maxChars:Int = Std.int((wantW - 8) / 12);
+		// 动画名已在右侧列表高亮显示，状态栏不再重复 Anim 字段，把空间让给角色名
+		var tail:String = 'Zoom: ${zoomPct}%  Skin: ${skin}  Spine: ${ver}';
+		var head:String = 'Char: ';
 		var idxTag:String = activeChar != null ? ' (${idx + 1}/${n})  ' : '  ';
-		var txt:String = charInfo + tail;
-		if (maxChars > 8 && txt.length > maxChars && activeChar != null)
+		var maxPx:Float = wantW - 8;
+		var fixedW:Float = estimateInfoWidth(head + idxTag + tail);
+		var nm:String = activeChar != null ? activeChar.name : '—';
+		var txt:String = head + nm + idxTag + tail;
+		if (estimateInfoWidth(txt) > maxPx && activeChar != null)
 		{
-			var budget:Int = maxChars - tail.length - 'Char: '.length - idxTag.length - 1;
-			if (budget >= 1)
+			// 只省略角色名尾部，绝不把 Char: 前缀、序号或右侧状态字段从左侧整行裁掉
+			var budget:Float = maxPx - fixedW - 20; // 20 = "…" 的点阵宽度
+			if (budget >= 12)
 			{
-				var nm:String = activeChar.name;
-				if (nm.length > budget) nm = nm.substr(0, budget) + '…';
-				txt = 'Char: ' + nm + idxTag + tail;
+				var sb:StringBuf = new StringBuf();
+				var w:Float = 0;
+				for (i in 0...nm.length)
+				{
+					var code:Int = StringTools.fastCodeAt(nm, i);
+					var cw:Float = code > 127 ? 20 : 12;
+					if (w + cw > budget) break;
+					sb.addChar(code);
+					w += cw;
+				}
+				nm = sb.toString() + '…';
 			}
+			else
+				nm = '…';
+			txt = head + nm + idxTag + tail;
 		}
-		if (maxChars > 4 && txt.length > maxChars)
-			txt = '…' + txt.substr(txt.length - (maxChars - 1));
 		infoLabel.text = txt;
+	}
+
+	/** Fusion Pixel 10px × 2 的点阵宽度估算：ASCII 12px，非 ASCII 含省略号 20px */
+	static function estimateInfoWidth(s:String):Float
+	{
+		var w:Float = 0;
+		for (i in 0...s.length)
+			w += StringTools.fastCodeAt(s, i) > 127 ? 20 : 12;
+		return w;
 	}
 
 	/** 显示提示并重启 3s 计时；渐隐/渐显期间重复调用可随时打断并平滑反向 */
