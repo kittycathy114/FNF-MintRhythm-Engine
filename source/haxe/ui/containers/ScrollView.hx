@@ -934,6 +934,19 @@ class ScrollViewEvents extends haxe.ui.events.Events {
     
     private var _offset:Point;
     private static inline var INERTIAL_TIME_CONSTANT:Int = 325;
+    // Project patch: release velocity from a short sliding window instead of
+    // the last move -> mouse-up delta (which is often zero on Android touch).
+    private static inline var INERTIAL_WINDOW_MS:Float = 100;
+    private static inline var INERTIAL_RELEASE_IDLE_MS:Float = 80;
+    private static inline var INERTIAL_MAX_VELOCITY:Float = 2500;
+    private var _inertiaVelX:Float = 0;
+    private var _inertiaVelY:Float = 0;
+    private var _inertiaLastX:Float = 0;
+    private var _inertiaLastY:Float = 0;
+    private var _inertiaLastTime:Float = 0;
+    private var _inertiaWindowX:Float = 0;
+    private var _inertiaWindowY:Float = 0;
+    private var _inertiaWindowTime:Float = 0;
     private var _inertia:Inertia = null;
     @:access(haxe.ui.core.Component)
     private function onMouseDown(event:MouseEvent) {
@@ -988,6 +1001,16 @@ class ScrollViewEvents extends haxe.ui.events.Events {
             _inertia.screen.y = event.screenY;
 
             _inertia.timestamp = haxe.Timer.stamp();
+
+            var t = haxe.Timer.stamp();
+            _inertiaVelX = 0;
+            _inertiaVelY = 0;
+            _inertiaLastX = event.screenX;
+            _inertiaLastY = event.screenY;
+            _inertiaLastTime = t;
+            _inertiaWindowX = event.screenX;
+            _inertiaWindowY = event.screenY;
+            _inertiaWindowTime = t;
         }
 
         Screen.instance.registerEvent(MouseEvent.MOUSE_MOVE, onMouseMove);
@@ -1000,6 +1023,31 @@ class ScrollViewEvents extends haxe.ui.events.Events {
     private var _lastMousePos:Point = null;
     private function onMouseMove(event:MouseEvent) {
         event.cancel();
+        // Project patch: sample instantaneous velocity over a short sliding window.
+        // onMouseUp uses it so a fast flick still glides even when the final
+        // MOUSE_UP coordinate equals the last MOUSE_MOVE coordinate, while a
+        // stationary finger before release produces no fling.
+        if (_inertia != null) {
+            var t = haxe.Timer.stamp();
+            var dt = (t - _inertiaLastTime) * 1000;
+            if (dt > 0.5) {
+                var instX = 1000 * (event.screenX - _inertiaLastX) / dt;
+                var instY = 1000 * (event.screenY - _inertiaLastY) / dt;
+                _inertiaVelX = _inertiaVelX * 0.5 + instX * 0.5;
+                _inertiaVelY = _inertiaVelY * 0.5 + instY * 0.5;
+                _inertiaLastX = event.screenX;
+                _inertiaLastY = event.screenY;
+                _inertiaLastTime = t;
+            }
+            if ((t - _inertiaWindowTime) * 1000 > INERTIAL_WINDOW_MS) {
+                _inertiaWindowTime = t;
+                _inertiaWindowX = event.screenX;
+                _inertiaWindowY = event.screenY;
+            }
+            _inertia.screen.x = event.screenX;
+            _inertia.screen.y = event.screenY;
+            _inertia.timestamp = t;
+        }
         var hscroll:HorizontalScroll = _scrollview.findComponent(HorizontalScroll, false);
         if (hscroll != null) {
             hscroll.pos = _offset.x - event.screenX;
@@ -1103,21 +1151,27 @@ class ScrollViewEvents extends haxe.ui.events.Events {
         Screen.instance.unregisterEvent(MouseEvent.MOUSE_UP, onMouseUp);
 
         if (_scrollview.scrollMode == ScrollMode.INERTIAL) {
+            // Project patch: estimate release velocity from the last ~100ms of
+            // motion, not from the final move -> mouse-up delta (usually 0 on touch).
             var now = haxe.Timer.stamp();
-            var elapsed = (now - _inertia.timestamp) * 1000;
-
-            var deltaX = Math.abs(_inertia.screen.x - event.screenX);
-            var deltaY = Math.abs(_inertia.screen.y - event.screenY);
-
-            _inertia.direction.x = (_inertia.screen.x - event.screenX) < 0 ? 0 : 1;
-            var velocityX = deltaX / elapsed;
-            var v = 1000 * deltaX / (1 + elapsed);
-            velocityX = 0.8 * v + 0.2 * velocityX;
-
-            _inertia.direction.y = (_inertia.screen.y - event.screenY) < 0 ? 0 : 1;
-            var velocityY = deltaY / elapsed;
-            var v = 1000 * deltaY / (1 + elapsed);
-            velocityY = 0.8 * v + 0.2 * velocityY;
+            var idleMs = (now - _inertiaLastTime) * 1000;
+            var velocityX = 0.0;
+            var velocityY = 0.0;
+            if (idleMs <= INERTIAL_RELEASE_IDLE_MS) {
+                var winMs = (now - _inertiaWindowTime) * 1000;
+                if (winMs > 8) {
+                    var winVX = 1000 * (event.screenX - _inertiaWindowX) / winMs;
+                    var winVY = 1000 * (event.screenY - _inertiaWindowY) / winMs;
+                    velocityX = 0.7 * winVX + 0.3 * _inertiaVelX;
+                    velocityY = 0.7 * winVY + 0.3 * _inertiaVelY;
+                }
+            }
+            _inertia.direction.x = velocityX < 0 ? 1 : 0;
+            _inertia.direction.y = velocityY < 0 ? 1 : 0;
+            if (velocityX > INERTIAL_MAX_VELOCITY) velocityX = INERTIAL_MAX_VELOCITY;
+            if (velocityY > INERTIAL_MAX_VELOCITY) velocityY = INERTIAL_MAX_VELOCITY;
+            velocityX = Math.abs(velocityX);
+            velocityY = Math.abs(velocityY);
 
             if (velocityX <= 75 && velocityY <= 75) {
                 dispatch(new ScrollEvent(ScrollEvent.STOP));

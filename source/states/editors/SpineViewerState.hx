@@ -182,7 +182,7 @@ class SpineViewerState extends MusicBeatState
 
 	// 角色动画/物理更新帧率上限（0 = 不限）；只作用于本编辑器内的角色，
 	// 不影响 UI、画布拖动与输入刷新。桌面默认 120，移动端默认 30。
-	static final CHAR_FPS_CHOICES:Array<Int> = [24, 30, 45, 60, 90, 120, 165, 0];
+	static final CHAR_FPS_CHOICES:Array<Int> = [15, 20, 24, 25, 30, 40, 45, 50, 60, 75, 90, 100, 120, 144, 165, 240, 0]; // 0 = 不限
 	var charFpsDropDown:DropDown;
 	var charFps:Float = 0;
 
@@ -452,7 +452,7 @@ class SpineViewerState extends MusicBeatState
 		globalToggles.addComponent(EditorUITheme.label(Language.get('spine_music')));
 		row2.addComponent(globalToggles);
 		row2.addComponent(fixedLabel('|', 8, 'muted'));
-		var defaultFpsIdx:Int = #if mobile 1 #else 5 #end; // 30 on mobile, 120 on desktop
+		var defaultFpsIdx:Int = CHAR_FPS_CHOICES.indexOf(#if mobile 30 #else 120 #end); // 按数值查找，增删档位不影响默认值
 		charFps = CHAR_FPS_CHOICES[defaultFpsIdx];
 		var fpsLabels:Array<String> = [];
 		for (v in CHAR_FPS_CHOICES)
@@ -461,7 +461,7 @@ class SpineViewerState extends MusicBeatState
 		charFpsDropDown = EditorUITheme.dropDown(fpsLabels, defaultFpsIdx, onCharFpsChanged);
 		charFpsDropDown.id = 'ed-fps-dropdown'; // popup 会加 ed-fps-dropdown-popup 类用于主题化
 		charFpsDropDown.dropdownWidth = 140;
-		charFpsDropDown.dropdownSize = CHAR_FPS_CHOICES.length;
+		charFpsDropDown.dropdownSize = Std.int(Math.min(CHAR_FPS_CHOICES.length, 12)); // 超出部分滚动，避免移动端弹窗过高
 		charFpsDropDown.width = 140; charFpsDropDown.height = 32;
 		row2.addComponent(charFpsDropDown);
 		var sp2:Box = new Box(); sp2.percentWidth = 100;
