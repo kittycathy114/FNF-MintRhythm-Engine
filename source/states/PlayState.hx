@@ -7891,8 +7891,28 @@ ensureNoteLodBuffer(lodCols, lodStride);
 		spr.exists = true;
 		spr.antialiasing = ClientPrefs.data.antialiasing;
 		spr.blend = openfl.display.BlendMode.NORMAL;
-		spr.loadGraphic(null);
+		// Flixel 5.9 的 loadGraphic(null) 会直接 return，清不掉旧纹理，导致对象池
+		// 复用出的精灵在后续 loadGraphic 缺图时继承上一次的贴图（如 EX 评级头像串到数字位）。
+		// 显式清空：先走 set_graphic 递减 useCount，再清 frames/frame。
+		spr.graphic = null;
+		spr.frames = null;
 		return spr;
+	}
+
+	/** 加载判定弹窗贴图；缺失时隐藏该精灵，绝不保留对象池残留纹理。 */
+	function loadPopupGraphic(spr:FlxSprite, gfx:FlxGraphic):Bool
+	{
+		if (spr == null)
+			return false;
+		spr.graphic = null;
+		spr.frames = null;
+		if (gfx == null)
+		{
+			spr.visible = false;
+			return false;
+		}
+		spr.loadGraphic(gfx);
+		return true;
 	}
 
 	// 用完一个 rating/combo 精灵：从 comboGroup 移除。
@@ -7998,6 +8018,12 @@ ensureNoteLodBuffer(lodCols, lodStride);
 		#end
 		_modImageCache.set(imagePath, result);
 		return result;
+	}
+
+	/** 校验预存的 FlxGraphic 是否仍有效（内存清理会把 bitmap 置空并移出 FlxG.bitmap） */
+	static function popupGfxValid(g:FlxGraphic):Bool
+	{
+		return g != null && g.bitmap != null && FlxG.bitmap.get(g.key) == g;
 	}
 
 	private function cachePopUpScore()
@@ -8374,6 +8400,14 @@ ensureNoteLodBuffer(lodCols, lodStride);
 		// 缓存建立于 uiFolder=normal 的第1帧；若模组动态切了 stageUI（uiFolder 变化），
 		// 缓存贴图路径已不匹配，改用原版现场加载。绝大多数谱面 uiFolder 恒定，仍走缓存零开销。
 		var useRatingCache:Bool = _ratingGfxCache != null && uiFolder == _ratingCacheFolder;
+		// 判定弹窗图形缓存可能被游玩中的 clearStoredMemory/clearUnusedMemory 销毁，
+		// 继续复用会渲染成空白（数字/评级缺位）。发现失效即原地重建，正常情况零额外开销。
+		if (useRatingCache && (!popupGfxValid(_comboGfx)
+			|| _numGfxCache == null || _numGfxCache.length == 0 || !popupGfxValid(_numGfxCache[0])
+			|| !popupGfxValid(_ratingGfxCache.get('sick'))))
+		{
+			cachePopUpScore();
+		}
 
 		// Sick+ 贴图显示：复用 fallbackPerfectToSick/fallbackEXPerfectToSick 设置
 		// fallbackPerfectToSick=false → 显示 Perfect 贴图; =true → 显示 Sick 贴图(回落到sick)
@@ -8400,11 +8434,12 @@ ensureNoteLodBuffer(lodCols, lodStride);
 			var rating:FlxSprite = recycleComboSprite();
 			var theEXrating:FlxSprite = recycleComboSprite();
 			// 缓存命中时直接复用预存的 FlxGraphic（省掉路径计算）；uiFolder 变化或缓存缺失时走原版现场加载
-			rating.loadGraphic(useRatingCache ? _ratingGfxCache.get(displayRatingName) : Paths.image(uiFolder + displayRatingName + ratingexspr + uiPostfix));
+			var ratingGfx:FlxGraphic = useRatingCache ? _ratingGfxCache.get(displayRatingName) : Paths.image(uiFolder + displayRatingName + ratingexspr + uiPostfix);
+			var ratingLoaded:Bool = loadPopupGraphic(rating, ratingGfx);
 			rating.screenCenter();
 			rating.x = placement - 40;
 			rating.y -= 60;
-			rating.visible = (!ClientPrefs.data.hideHud && showRating && !kadeBotHideRating);
+			rating.visible = ratingLoaded && (!ClientPrefs.data.hideHud && showRating && !kadeBotHideRating);
 			rating.x += ClientPrefs.data.comboOffset[0];
 			rating.y -= ClientPrefs.data.comboOffset[1];
 			rating.antialiasing = antialias;
@@ -8419,15 +8454,15 @@ ensureNoteLodBuffer(lodCols, lodStride);
 				exGfx = useRatingCache ? _ratingGfxCache.get(displayRatingName) : Paths.image(uiFolder + displayRatingName + ratingexspr + uiPostfix);
 				exMissing = (exGfx == null);
 			}
-			theEXrating.loadGraphic(exGfx);
+			var exLoaded:Bool = loadPopupGraphic(theEXrating, exGfx);
 			theEXrating.screenCenter();
 			theEXrating.x = placement - 40;
 			theEXrating.y -= 60;
 			// exRating 是 Kathy 扩展的配套评级贴图，原版脚本不认识 showEXRating 这个独立标志，
 			// 只知道 showRating。因此这里也 AND 上 showRating，确保脚本 setProperty('showRating', false)
 			// 时 rating 与 exRating 一起隐藏（否则会出现「数字/rating 藏了，exRating 还在飘」）。
-			// exMissing 且默认 Hide 时也隐藏，杜绝 null 贴图 + 对象池复用导致的显示混乱。
-			theEXrating.visible = (!ClientPrefs.data.hideHud && showRating && showEXRating && !kadeBotHideRating && !exMissing);
+			// 贴图缺失（exLoaded=false）时也隐藏，杜绝对象池残留贴图串位。
+			theEXrating.visible = exLoaded && (!ClientPrefs.data.hideHud && showRating && showEXRating && !kadeBotHideRating);
 			theEXrating.x += ClientPrefs.data.comboOffset[4] - 140;
 			theEXrating.y -= ClientPrefs.data.comboOffset[5]; // y 基础已在上方 -=60，与 rating 对齐
 			theEXrating.antialiasing = antialias;
@@ -8466,13 +8501,13 @@ ensureNoteLodBuffer(lodCols, lodStride);
 		}
 
 		var comboSpr:FlxSprite = recycleComboSprite();
-			comboSpr.loadGraphic(useRatingCache ? _comboGfx : Paths.image(uiFolder + 'combo' + uiPostfix));
+			var comboLoaded:Bool = loadPopupGraphic(comboSpr, useRatingCache ? _comboGfx : Paths.image(uiFolder + 'combo' + uiPostfix));
 			comboSpr.screenCenter();
 			comboSpr.x = placement;
 			//comboSpr.acceleration.y = FlxG.random.int(200, 300) * playbackRate * playbackRate;
 			//comboSpr.velocity.y -= FlxG.random.int(140, 160) * playbackRate;
 			//comboSpr.velocity.x += FlxG.random.int(1, 10) * playbackRate;
-			comboSpr.visible = (!ClientPrefs.data.hideHud && showThisCombo);
+			comboSpr.visible = comboLoaded && (!ClientPrefs.data.hideHud && showThisCombo);
 			// comboSpr 不跟随 rating：改为跟在 combo 数字之后，沿用 numScore 的偏移槽位 [2,3]（不可独立调整），并上移 30px 修正靠下问题
 			comboSpr.y -= ClientPrefs.data.comboOffset[3];
 			comboSpr.y += 50;
@@ -8662,7 +8697,14 @@ ensureNoteLodBuffer(lodCols, lodStride);
 			{
 				var numScore:FlxSprite = recycleComboSprite();
 				var numIdx:Int = Std.parseInt(separatedScore.charAt(i));
-				numScore.loadGraphic((useRatingCache && _numGfxCache != null && numIdx < _numGfxCache.length) ? _numGfxCache[numIdx] : Paths.image(uiFolder + 'num' + numIdx + uiPostfix));
+				var numGfx:FlxGraphic = (useRatingCache && _numGfxCache != null && numIdx >= 0 && numIdx < _numGfxCache.length) ? _numGfxCache[numIdx] : Paths.image(uiFolder + 'num' + numIdx + uiPostfix);
+				if (!loadPopupGraphic(numScore, numGfx))
+				{
+					// 贴图缺失：归还对象池并跳过该数字位，绝不显示复用残留的旧贴图
+					killComboSprite(numScore);
+					daLoop++;
+					continue;
+				}
 				numScore.screenCenter();
 				numScore.x = placement + (43 * daLoop) - 90 + ClientPrefs.data.comboOffset[2];
 				numScore.y += 80 - ClientPrefs.data.comboOffset[3];
