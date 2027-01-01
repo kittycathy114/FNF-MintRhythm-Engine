@@ -184,9 +184,13 @@ class SkeletonSprite extends FlxObject {
 			_rateAccum += elapsed;
 			if (_rateAccum < step)
 				return;
-			_rateAccum -= step;
-			if (_rateAccum > step) _rateAccum = 0; // discard backlog after a long stall
-			elapsed = step;
+			// Advance by the real time since the last solved frame, not a fixed
+			// 1/updateRate step: a fixed step slows animations whenever the game
+			// frame rate is not an exact multiple of updateRate (e.g. 90 FPS game
+			// with a 165 FPS cap would advance at 90/165 speed).
+			elapsed = _rateAccum;
+			_rateAccum = 0;
+			if (elapsed > 0.1) elapsed = 0.1; // clamp huge stalls
 		}
 		state.update(elapsed);
 		state.apply(skeleton);

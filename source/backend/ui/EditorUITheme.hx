@@ -152,7 +152,11 @@ class EditorUITheme
 			.ed-dropdown.dropdown:hover { border-color: #7A7A9C; }
 			.ed-dropdown.dropdown:down { border-color: #A89BF2; background-color: #2C2C3E; }
 			.ed-dropdown.dropdown .itemrenderer .label { font-name: ${fontName}; font-size: ${FONT_SIZE}px; color: #F2F0FA; }
+			/* Mobile 默认把 DropDown 切到 mode:mobile（全屏 modal-background + 75% 屏宽弹窗），
+			   编辑器下拉改为小弹窗以贴合控件，不再压白整个画面 */
+			.dropdown.ed-dropdown:mobile { mode: default; }
 			.ed-fps-dropdown-popup { background-color: #242438; background-opacity: 0.96; border: 1px solid #8A7BD8; border-radius: 4px; padding: 2px; }
+			.ed-fps-dropdown-popup:mobile { width: 140px; }
 			.ed-fps-dropdown-popup > .scrollview, .ed-fps-dropdown-popup > .scrollview:active { background-color: #242438; background-opacity: 0.96; border: none; }
 			.ed-fps-dropdown-popup .scroll { background-color: #8A7BD8; background-opacity: 0.7; }
 			.ed-fps-dropdown-popup .listview .listview-contents > .itemrenderer { padding: 5px 10px; background-color: #2C2C3E; background-opacity: 0.96; }

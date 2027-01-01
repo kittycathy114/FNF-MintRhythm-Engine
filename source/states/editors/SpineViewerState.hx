@@ -460,6 +460,7 @@ class SpineViewerState extends MusicBeatState
 		row2.addComponent(fixedLabel(Language.get('spine_char_fps'), 100, 'muted'));
 		charFpsDropDown = EditorUITheme.dropDown(fpsLabels, defaultFpsIdx, onCharFpsChanged);
 		charFpsDropDown.id = 'ed-fps-dropdown'; // popup 会加 ed-fps-dropdown-popup 类用于主题化
+		charFpsDropDown.dropdownWidth = 140;
 		charFpsDropDown.dropdownSize = CHAR_FPS_CHOICES.length;
 		charFpsDropDown.width = 140; charFpsDropDown.height = 32;
 		row2.addComponent(charFpsDropDown);
